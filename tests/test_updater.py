@@ -18,6 +18,7 @@ from spkup.updater import (
     current_app_bundle,
     download_update_asset,
     launch_staged_update,
+    mark_update_started,
     validate_update_archive,
 )
 
@@ -242,15 +243,20 @@ def test_check_macos_bundle_skips_requirement_for_ad_hoc_install(monkeypatch, tm
 
 
 def _run_swap(tmp_path: Path, new_app_starts: bool) -> Path:
-    """Run the real swap script with fake open/ps against throwaway bundles."""
+    """Run the real swap script (real osascript swap) with fake open/ps on throwaway bundles.
+
+    A started app writes the marker and then quits at once, as when the user
+    closes it seconds after the update: that must still count as a good update.
+    """
     app = _fake_app(tmp_path / "Applications" / "spkup.app", "1.2.2")
     staging = tmp_path / "Applications" / ".spkup-update-1.2.3"
     new_app = _fake_app(staging / "spkup-1.2.3-macos-arm64" / "spkup.app", "1.2.3")
+    marker = tmp_path / "started"
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    (bin_dir / "open").write_text('#!/bin/bash\necho "$1" >> "$OPEN_LOG"\n', encoding="utf-8")
-    running = f"{app}/Contents/MacOS/spkup" if new_app_starts else "/Applications/other/spkup"
-    (bin_dir / "ps").write_text(f"#!/bin/bash\necho '{running}'\n", encoding="utf-8")
+    touch = f'touch "{marker}"\n' if new_app_starts else ""
+    (bin_dir / "open").write_text(f'#!/bin/bash\necho "$1" >> "$OPEN_LOG"\n{touch}', encoding="utf-8")
+    (bin_dir / "ps").write_text("#!/bin/bash\n", encoding="utf-8")
     for tool in bin_dir.iterdir():
         tool.chmod(0o755)
     exited = subprocess.Popen(["true"])
@@ -261,24 +267,51 @@ def _run_swap(tmp_path: Path, new_app_starts: bool) -> Path:
         current_pid=exited.pid,
         script_path=tmp_path / "apply-update.sh",
         log_path=tmp_path / "apply-update.log",
-        settle_seconds=0,
+        started_marker=marker,
+        start_timeout_seconds=1,
     )
     env = {**os.environ, "PATH": f"{bin_dir}:/usr/bin:/bin", "OPEN_LOG": str(tmp_path / "open.log")}
-    subprocess.run(["/bin/bash", str(script)], env=env, check=False, timeout=30)
-    assert not staging.exists()
+    subprocess.run(["/bin/bash", str(script)], env=env, check=False, timeout=60)
+    assert not staging.exists(), (tmp_path / "apply-update.log").read_text(encoding="utf-8")
     assert (tmp_path / "open.log").read_text(encoding="utf-8").splitlines()[-1] == str(app)
     return app
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="bash swap script is macOS-only")
-def test_macos_swap_script_installs_new_app(tmp_path) -> None:
+@pytest.mark.skipif(sys.platform != "darwin", reason="the swap helper is macOS-only")
+def test_macos_swap_script_keeps_new_app_even_if_user_quits_it(tmp_path) -> None:
     app = _run_swap(tmp_path, new_app_starts=True)
 
     assert (app / "Contents" / "MacOS" / "spkup").read_text(encoding="utf-8") == "1.2.3"
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="bash swap script is macOS-only")
-def test_macos_swap_script_restores_old_app_when_new_one_dies(tmp_path) -> None:
+@pytest.mark.skipif(sys.platform != "darwin", reason="the swap helper is macOS-only")
+def test_macos_swap_script_restores_old_app_when_new_one_never_starts(tmp_path) -> None:
     app = _run_swap(tmp_path, new_app_starts=False)
 
     assert (app / "Contents" / "MacOS" / "spkup").read_text(encoding="utf-8") == "1.2.2"
+
+
+def test_mark_update_started_only_after_an_update(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr("spkup.updater.update_staging_root", lambda: tmp_path)
+
+    mark_update_started("1.2.3")
+    assert not (tmp_path / "1.2.3").exists()
+
+    (tmp_path / "1.2.3").mkdir()
+    mark_update_started("1.2.3")
+    assert (tmp_path / "1.2.3" / "started").exists()
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="sign-macos.sh is macOS-only")
+def test_sign_script_fails_in_ci_without_the_identity(tmp_path) -> None:
+    script = Path(__file__).resolve().parents[1] / "scripts" / "sign-macos.sh"
+    env = {k: v for k, v in os.environ.items() if not k.startswith("MACOS_SIGNING_")}
+    env["CI"] = "true"
+
+    result = subprocess.run(
+        ["/bin/bash", str(script), str(tmp_path / "spkup.app")],
+        env=env, capture_output=True, text=True, timeout=30,
+    )
+
+    assert result.returncode == 1
+    assert "refusing to ship an ad hoc build" in result.stderr

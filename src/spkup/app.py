@@ -48,6 +48,7 @@ from spkup.updater import (
     UpdateDownloadWorker,
     can_auto_apply_update,
     launch_staged_update,
+    mark_update_started,
 )
 
 _log = logging.getLogger(__name__)
@@ -264,6 +265,8 @@ class App(QObject):
             QTimer.singleShot(300, self._notify_input_monitoring_needed)
 
         QTimer.singleShot(1500, self._start_update_check_if_enabled)
+        # Late enough to miss a crash right after launch, as in the 0.4.0 startup abort.
+        QTimer.singleShot(5000, mark_update_started)
 
     # ---------- Settings -----------------------------------------------------
 

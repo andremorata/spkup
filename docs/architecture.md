@@ -182,8 +182,8 @@ Startup update check
         → App quits; helper extracts the new bundle and starts updated spkup.exe
       → macOS: extracts into `.spkup-update-X.Y.Z/` beside the installed app; checks bundle id,
         version, `codesign --verify`, and the installed app's certificate requirement when it has one
-        → App quits; helper bash process renames the old app into staging, moves the new one in,
-          opens it, and restores the old one if the new one is not running 15 s later
+        → App quits; helper bash process swaps old and new app atomically (renamex_np RENAME_SWAP),
+          opens it, and swaps back if the new version writes no start marker within 45 s
 ```
 
 ---

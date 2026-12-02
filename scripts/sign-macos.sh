@@ -10,7 +10,8 @@
 # Env:    MACOS_SIGNING_P12_BASE64, MACOS_SIGNING_P12_PASSWORD
 #           CI: the identity as a base64 .p12, imported into a throwaway keychain.
 #         Without them the identity is looked up in your keychains (local builds).
-#         With neither, the ad hoc signature is kept and the script says so.
+#         With neither, a local build keeps the ad hoc signature and says so;
+#         in CI (CI=true) the script fails instead.
 set -euo pipefail
 
 app="$1"
@@ -29,6 +30,10 @@ if [ -n "${MACOS_SIGNING_P12_BASE64:-}" ]; then
     -P "${MACOS_SIGNING_P12_PASSWORD:-}" -T /usr/bin/codesign >/dev/null
   security set-key-partition-list -S apple-tool:,apple: -s \
     -k "$keychain_password" "$keychain" >/dev/null
+elif [ "${CI:-}" = "true" ]; then
+  # A release without the stable identity would cost every user their grants.
+  echo "error: MACOS_SIGNING_P12_BASE64 is empty in CI; refusing to ship an ad hoc build." >&2
+  exit 1
 elif ! security find-identity -p codesigning | grep -Fq "\"$identity\""; then
   echo "warning: no \"$identity\" identity; keeping the ad hoc signature." >&2
   echo "warning: macOS will ask for its permissions again after installing this build." >&2

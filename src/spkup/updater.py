@@ -16,6 +16,7 @@ import urllib.request
 
 from PyQt6.QtCore import QThread, pyqtSignal
 
+from spkup import __version__
 from spkup.platform_support import (
     MACOS_ARM64_TAG,
     WINDOWS_X64_TAG,
@@ -256,6 +257,30 @@ def prepare_macos_update(update: UpdateInfo, zip_path: Path, current_app: Path) 
     return new_app
 
 
+# renamex_np(RENAME_SWAP) exchanges two paths in one atomic step, so the install
+# path always holds a whole app even if the helper dies mid-update. osascript's
+# JavaScript bridge reaches it without shipping a compiled helper.
+_SWAP_JS = (
+    "function run(a){ObjC.bindFunction('renamex_np',['int',['char *','char *','unsigned int']]);"
+    "if($.renamex_np(a[0],a[1],2)!==0)throw new Error('renamex_np failed')}"
+)
+
+
+def update_started_marker(version: str) -> Path:
+    return update_staging_dir(version) / "started"
+
+
+def mark_update_started(version: str = __version__) -> None:
+    """Tell a waiting macOS update helper that this version came up and stayed up."""
+    marker = update_started_marker(version)
+    if not marker.parent.is_dir():
+        return
+    try:
+        marker.touch()
+    except OSError as exc:
+        _log.warning("Could not write the update start marker: %s", exc)
+
+
 def build_macos_update_script(
     *,
     new_app: Path,
@@ -263,22 +288,24 @@ def build_macos_update_script(
     current_pid: int,
     script_path: Path,
     log_path: Path,
-    settle_seconds: int = 15,
+    started_marker: Path,
+    start_timeout_seconds: int = 45,
 ) -> Path:
     q = shlex.quote
     staging = new_app.parent.parent
     script = dedent(
         f"""
         #!/bin/bash
-        # Swap spkup.app once the running copy quits. The old bundle waits in the
-        # staging folder until the new one has stayed up for {settle_seconds}s.
+        # Swap spkup.app once the running copy quits. The previous version stays in
+        # the staging folder until the new one writes its start marker.
         pid={current_pid}
         app={q(str(current_app))}
         new={q(str(new_app))}
         staging={q(str(staging))}
-        old="$staging/previous.app"
+        marker={q(str(started_marker))}
         exec >>{q(str(log_path))} 2>&1
         echo "$(date) updating $app"
+        swap() {{ osascript -l JavaScript -e {q(_SWAP_JS)} "$1" "$2"; }}
 
         for _ in $(seq 1 150); do kill -0 "$pid" 2>/dev/null || break; sleep 0.2; done
         if kill -0 "$pid" 2>/dev/null; then
@@ -287,33 +314,34 @@ def build_macos_update_script(
           exit 1
         fi
 
-        if ! mv "$app" "$old"; then
-          echo "could not move the current app aside; update cancelled"
+        rm -f "$marker"
+        if ! swap "$new" "$app"; then
+          echo "could not swap in the new app; update cancelled"
           rm -rf "$staging"
           open "$app"
           exit 1
         fi
-        if ! mv "$new" "$app"; then
-          echo "could not move the new app in place; restoring"
-          mv "$old" "$app"
-          rm -rf "$staging"
-          open "$app"
-          exit 1
-        fi
+        # "$new" now holds the previous version.
 
         open "$app"
-        sleep {settle_seconds}
-        # Match the full executable path so another running spkup does not count.
-        if ps -axo comm= | grep -Fxq "$app/Contents/MacOS/spkup"; then
+        for ((i = 0; i < {start_timeout_seconds}; i++)); do
+          [ -e "$marker" ] && break
+          sleep 1
+        done
+        # The marker means the new version started; the user may have quit it since.
+        # Still running without a marker yet counts too: never swap out a live app.
+        if [ -e "$marker" ] || ps -axo comm= | grep -Fxq "$app/Contents/MacOS/spkup"; then
           echo "update applied"
           rm -rf "$staging"
           exit 0
         fi
 
-        echo "the new version did not stay running; restoring the previous one"
-        rm -rf "$app"
-        mv "$old" "$app"
-        rm -rf "$staging"
+        echo "the new version did not start; restoring the previous one"
+        if swap "$new" "$app"; then
+          rm -rf "$staging"
+        else
+          echo "could not restore; the previous version is at $new"
+        fi
         open "$app"
         exit 1
         """
@@ -351,6 +379,7 @@ def launch_staged_update(
             current_pid=pid,
             script_path=staging_dir / "apply-update.sh",
             log_path=staging_dir / "apply-update.log",
+            started_marker=update_started_marker(update.version),
         )
         command = ["/bin/bash", str(script)]
     else:
