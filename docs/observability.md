@@ -74,6 +74,8 @@ Dictation latency lines (INFO):
 - `Post-processing skipped: N words`: the dictation was under 15 words, so the LLM was not called.
 - `Dictation delivered N s after recording stopped (pasted=True|False)`: end of speech to text in the clipboard (and pasted). Use it to check the 1 to 1.8 s target.
 - `Recording cancelled (source=esc|overlay)`: the recording was discarded.
+- WARNING `Modifier keys still held; skipping auto-paste, text stays copied`: Ctrl, Shift or Option stayed down for 1 s after the dictation, so Cmd+V was not sent. `Auto-paste failed; text stays copied` logs the exception when posting Cmd+V fails.
+- WARNING `macOS disabled the hotkey event tap (0x...); re-enabled`: the Esc / Return tap answered too late (or secure input turned it off) and was switched back on.
 
 ---
 

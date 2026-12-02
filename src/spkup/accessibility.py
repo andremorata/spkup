@@ -221,6 +221,7 @@ def focused_text_rect(app=None) -> tuple[float, float, float, float] | None:
         _, focused = AXUIElementCopyAttributeValue(element, kAXFocusedUIElementAttribute, None)
         if focused is None:
             return None
+        AXUIElementSetMessagingTimeout(focused, 0.2)
 
         _, text_range = AXUIElementCopyAttributeValue(
             focused, kAXSelectedTextRangeAttribute, None

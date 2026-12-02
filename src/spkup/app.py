@@ -24,7 +24,7 @@ from spkup.accessibility import (
 from spkup.audio_devices import describe as describe_device
 from spkup.audio_devices import list_input_devices, resolve_device, spec_from_device
 from spkup.autostart import disable_autostart, enable_autostart, is_autostart_enabled
-from spkup.clipboard import copy_to_clipboard, paste_clipboard
+from spkup.clipboard import copy_to_clipboard, modifier_keys_held, paste_clipboard
 from spkup.config import AppConfig, CONFIG_PATH, load, save
 from spkup.hotkey import HotkeyListener
 from spkup.model_manager import is_downloaded
@@ -51,6 +51,8 @@ _log = logging.getLogger(__name__)
 # are silently ignored so accidental hotkey taps do not spam warnings.
 EMPTY_WARNING_THRESHOLD_S = 5.0
 RECORDING_COUNTDOWN_INTERVAL_MS = 100
+# How long auto-paste waits for the hotkey's modifiers to be released.
+PASTE_MODIFIER_WAIT_S = 1.0
 TRIGGER_SUPPRESSION_WINDOW_S = 1.0
 
 
@@ -108,6 +110,7 @@ class App(QObject):
         self._recording_deadline_monotonic: float | None = None
         self._paste_target = None  # app that had focus when recording started
         self._recording_stopped_at = 0.0
+        self._paste_deadline = 0.0
 
         # Core components
         self._recorder = AudioRecorder(
@@ -883,23 +886,31 @@ class App(QObject):
             return
 
         copy_to_clipboard(stripped)
-        pasted = self._paste_transcription()
-        _log.info(
-            "Dictation delivered %.2f s after recording stopped (pasted=%s)",
-            time.monotonic() - self._recording_stopped_at,
-            pasted,
-        )
+        pasting = self._paste_transcription()
+        if not pasting:
+            self._log_delivery(pasted=False)
         entry = self._transcription_history.add(stripped)
         _log.info("Added transcription history entry id=%s", entry.id)
         self._transcription_history_window.set_entries(
             self._transcription_history.list_entries()
         )
         self._set_retry_action_enabled(False)
-        self._overlay.show_state(OverlayState.PASTED if pasted else OverlayState.DONE)
+        if not pasting:  # otherwise _paste_when_keys_released shows the outcome
+            self._overlay.show_state(OverlayState.DONE)
         play_cue("done")
 
+    def _log_delivery(self, *, pasted: bool) -> None:
+        _log.info(
+            "Dictation delivered %.2f s after recording stopped (pasted=%s)",
+            time.monotonic() - self._recording_stopped_at,
+            pasted,
+        )
+
     def _paste_transcription(self) -> bool:
-        """Paste the copied text into the app that had focus. False if it stays copied."""
+        """Start pasting the copied text into the app that had focus.
+
+        Returns False when the text only stays copied.
+        """
         if not (self._config.auto_paste and is_macos()):
             return False
         if not is_accessibility_trusted():
@@ -907,8 +918,29 @@ class App(QObject):
             return False
         # A click on the overlay makes spkup active; give focus back before pasting.
         delay_ms = 150 if reactivate_if_needed(self._paste_target) else 0
-        QTimer.singleShot(delay_ms, paste_clipboard)
+        self._paste_deadline = time.monotonic() + PASTE_MODIFIER_WAIT_S
+        QTimer.singleShot(delay_ms, self._paste_when_keys_released)
         return True
+
+    def _paste_when_keys_released(self) -> None:
+        # Cmd+V sent while the hotkey's Ctrl / Shift / Option are still down is another shortcut.
+        if modifier_keys_held():
+            if time.monotonic() < self._paste_deadline:
+                QTimer.singleShot(20, self._paste_when_keys_released)
+                return
+            _log.warning("Modifier keys still held; skipping auto-paste, text stays copied")
+            self._log_delivery(pasted=False)
+            self._overlay.show_state(OverlayState.DONE)
+            return
+        try:
+            paste_clipboard()
+        except Exception:
+            _log.exception("Auto-paste failed; text stays copied")
+            self._log_delivery(pasted=False)
+            self._overlay.show_state(OverlayState.DONE)
+            return
+        self._log_delivery(pasted=True)
+        self._overlay.show_state(OverlayState.PASTED)
 
     def _on_post_processing_started(self) -> None:
         if self._transcribing_active:

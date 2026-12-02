@@ -60,7 +60,7 @@ flowchart TD
 | --- | --- | --- |
 | `config.py` | `AppConfig` | Settings dataclass; JSON load/save with atomic write |
 | `platform_support.py` | functions | Platform tags, path selection, platform-specific defaults, and feature capability gates |
-| `hotkey.py` | `HotkeyListener` | pynput keyboard listener; emits `recording_started` / `recording_stopped` on Qt main thread. On macOS with Accessibility granted, the same listener installs a `darwin_intercept` hook: while `dictating`, Esc and Return emit `cancel_requested` / `finish_requested` and are swallowed so the focused app never sees them. No second listener |
+| `hotkey.py` | `HotkeyListener` | pynput keyboard listener; emits `recording_started` / `recording_stopped` on Qt main thread. On macOS with Accessibility granted, the same listener installs a `darwin_intercept` hook: while `dictating`, Esc and Return emit `cancel_requested` / `finish_requested` and are swallowed so the focused app never sees them. If macOS disables that active tap (`kCGEventTapDisabledByTimeout` / `ByUserInput`), the hook re-enables it. No second listener |
 | `recorder.py` | `AudioRecorder` | sounddevice stream; accumulates float32 chunks; exposes the live input loudness via `level()` (0..1, dB-mapped by `rms_to_level`); emits `recording_finished(np.ndarray)` |
 | `transcriber.py` | `Transcriber` | Facade; owns `_TranscriptionWorker` lifecycle; busy guard; emits `transcription_finished(str)` and `post_processing_failed(str)` |
 | `transcriber.py` | `_TranscriptionWorker` | QThread worker; lazy model load; faster-whisper inference, or VAD + mlx-whisper on Apple Silicon; passes the vocabulary as `initial_prompt` (and `hotwords` on faster-whisper); then runs LLM post-processing (if enabled and the text has 15 words or more, announced by `post_processing_started`) and the replacements on the same thread; emits result or error. `warm_up(config)` loads Whisper, the VAD and the local LLM from a plain thread when recording starts |
@@ -136,7 +136,8 @@ AudioRecorder.recording_finished(audio: np.ndarray)
 Transcriber.transcription_finished(text: str)
   → copy_to_clipboard(text)
   → if auto_paste (macOS, Accessibility): reactivate the target app if a click made spkup active,
-    then paste_clipboard()
+    wait up to 1 s for Ctrl / Shift / Option to be released, then paste_clipboard()
+    (PASTED; DONE when the keys stay held or the paste fails)
   → TranscriptionHistory.add(text)
   → TranscriptionHistoryWindow.set_entries(current list)
   → OverlayWidget.show_state(PASTED or DONE)  # auto-hides

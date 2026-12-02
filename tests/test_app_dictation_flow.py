@@ -70,19 +70,60 @@ def test_cancel_is_ignored_when_idle() -> None:
     app._recorder.stop.assert_not_called()
 
 
-def test_finished_dictation_is_pasted_when_trusted() -> None:
-    app = _make_stub_app()
-    app._transcribing_active = True
+def _finish_with_paste(app: App, **patches):
+    """Finish a dictation with auto-paste allowed; returns the scheduled paste callback."""
     with patch("spkup.app.copy_to_clipboard") as clip, patch("spkup.app.play_cue"), patch(
         "spkup.app.is_macos", return_value=True
     ), patch("spkup.app.is_accessibility_trusted", return_value=True), patch(
         "spkup.app.QTimer.singleShot"
     ) as later:
         app._on_transcription_finished("hello")
-
     clip.assert_called_once_with("hello")
-    assert later.call_args.args[0] == 0  # no reactivation needed, paste right away
-    app._overlay.show_state.assert_called_with(OverlayState.PASTED)
+    delay, callback = later.call_args.args
+    assert delay == 0  # no reactivation needed
+    return callback
+
+
+def test_finished_dictation_is_pasted_once_keys_are_released() -> None:
+    app = _make_stub_app()
+    app._transcribing_active = True
+    paste_step = _finish_with_paste(app)
+    app._overlay.show_state.assert_not_called()  # outcome not known yet
+
+    held = iter([True, False])
+    with patch("spkup.app.modifier_keys_held", lambda: next(held)), patch(
+        "spkup.app.paste_clipboard"
+    ) as paste, patch("spkup.app.QTimer.singleShot") as later:
+        paste_step()  # Ctrl / Shift of the hotkey still down: wait
+        paste.assert_not_called()
+        later.call_args.args[1]()  # retry after release
+
+    paste.assert_called_once()
+    app._overlay.show_state.assert_called_once_with(OverlayState.PASTED)
+
+
+def test_paste_is_skipped_when_modifiers_stay_held() -> None:
+    app = _make_stub_app()
+    paste_step = _finish_with_paste(app)
+    app._paste_deadline = 0.0  # wait already expired
+
+    with patch("spkup.app.modifier_keys_held", return_value=True), patch(
+        "spkup.app.paste_clipboard"
+    ) as paste:
+        paste_step()
+
+    paste.assert_not_called()
+    app._overlay.show_state.assert_called_once_with(OverlayState.DONE)
+
+
+def test_failed_paste_reports_copied_not_pasted() -> None:
+    app = _make_stub_app()
+    paste_step = _finish_with_paste(app)
+
+    with patch("spkup.app.paste_clipboard", side_effect=RuntimeError("no tap")):
+        paste_step()
+
+    app._overlay.show_state.assert_called_once_with(OverlayState.DONE)
 
 
 def test_untrusted_dictation_stays_copied_and_asks_for_permission() -> None:

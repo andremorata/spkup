@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import time
 
 from threading import Lock
@@ -8,6 +9,8 @@ from PyQt6.QtCore import QMetaObject, QObject, Qt, pyqtSignal, pyqtSlot
 from pynput import keyboard
 
 from spkup.platform_support import is_macos
+
+_log = logging.getLogger(__name__)
 
 
 VALID_MODIFIERS = {"ctrl", "shift", "alt"}
@@ -27,6 +30,8 @@ _MACOS_ANSI_VK: dict[str, int] = {
 }
 # macOS virtual key codes of the keys that cancel / finish a dictation.
 _MACOS_ESC_VK, _MACOS_RETURN_VK = 53, 36
+# kCGEventTapDisabledByTimeout / kCGEventTapDisabledByUserInput: macOS switched the tap off.
+_MACOS_TAP_DISABLED_EVENTS = (0xFFFFFFFE, 0xFFFFFFFF)
 
 MODIFIER_ALIASES = {
     "ctrl": "ctrl",
@@ -84,6 +89,7 @@ class HotkeyListener(QObject):
         # only grants with Accessibility, so callers pass whether it is granted.
         self.captures_dictation_keys = capture_dictation_keys and is_macos()
         self.dictating = False
+        self._event_tap = None
         modifiers, trigger = parse_hotkey(hotkey_str)
         self._modifiers = modifiers
         self._trigger = trigger
@@ -114,6 +120,8 @@ class HotkeyListener(QObject):
                 on_release=self._on_release,
                 **options,
             )
+            if self.captures_dictation_keys:
+                self._keep_event_tap(self._listener)
             self._listener.start()
 
     def stop(self) -> None:
@@ -193,8 +201,31 @@ class HotkeyListener(QObject):
                 Qt.ConnectionType.QueuedConnection,
             )
 
+    def _keep_event_tap(self, listener) -> None:
+        """Remember the tap pynput creates, so it can be switched back on."""
+        # shortcut: wraps pynput's private _create_event_tap (1.8); if a pynput upgrade drops
+        # it, the tap is simply not re-enabled after a timeout. Upgrade if pynput exposes it.
+        create = getattr(listener, "_create_event_tap", None)
+        if create is None:
+            return
+
+        def create_and_keep():
+            self._event_tap = create()
+            return self._event_tap
+
+        listener._create_event_tap = create_and_keep
+
     def _intercept_dictation_keys(self, event_type, event):
         """pynput darwin_intercept hook; runs on the event-tap thread."""
+        if event_type in _MACOS_TAP_DISABLED_EVENTS:
+            # An active tap that answers late is switched off by macOS, and pynput never
+            # turns it back on: the hotkey would die silently.
+            if self._event_tap is not None:
+                from Quartz import CGEventTapEnable
+
+                CGEventTapEnable(self._event_tap, True)
+            _log.warning("macOS disabled the hotkey event tap (%#x); re-enabled", event_type)
+            return event
         if not self.dictating:
             return event
         from Quartz import (

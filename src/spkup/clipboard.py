@@ -10,6 +10,23 @@ def copy_to_clipboard(text: str) -> None:
         clipboard.setText(text)
 
 
+def modifier_keys_held() -> bool:
+    """Whether Ctrl, Option or Shift is down right now (macOS).
+
+    Cmd is left out: a held Cmd does not change Cmd+V.
+    """
+    from Quartz import (
+        CGEventSourceFlagsState,
+        kCGEventFlagMaskAlternate,
+        kCGEventFlagMaskControl,
+        kCGEventFlagMaskShift,
+        kCGEventSourceStateCombinedSessionState,
+    )
+
+    mask = kCGEventFlagMaskAlternate | kCGEventFlagMaskControl | kCGEventFlagMaskShift
+    return bool(CGEventSourceFlagsState(kCGEventSourceStateCombinedSessionState) & mask)
+
+
 def paste_clipboard() -> None:
     """Send Cmd+V (macOS) or Ctrl+V to the focused app. Needs Accessibility on macOS."""
     from pynput.keyboard import Controller, Key

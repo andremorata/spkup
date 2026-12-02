@@ -125,6 +125,11 @@ def test_quick_tap_enters_toggle_mode_and_second_combo_stops(monkeypatch, direct
 class _FakeQuartz:
     kCGEventKeyDown, kCGEventKeyUp, kCGEventFlagsChanged = 10, 11, 12
     kCGKeyboardEventKeycode = 9
+    enabled: list = []
+
+    @staticmethod
+    def CGEventTapEnable(tap, on):  # noqa: N802
+        _FakeQuartz.enabled.append((tap, on))
 
     @staticmethod
     def CGEventGetIntegerValueField(event, _field):  # noqa: N802
@@ -165,3 +170,25 @@ def test_end_dictation_forgets_a_toggle_ended_elsewhere() -> None:
     listener.end_dictation()
 
     assert (listener._is_active, listener._toggle_mode, listener.dictating) == (False, False, False)
+
+
+def test_disabled_tap_is_switched_back_on_even_when_idle(monkeypatch) -> None:
+    import sys
+
+    monkeypatch.setitem(sys.modules, "Quartz", _FakeQuartz)
+    _FakeQuartz.enabled.clear()
+    listener = HotkeyListener("ctrl+shift+space")
+    fake = type("FakeListener", (), {"_create_event_tap": lambda self: "tap"})()
+    listener._keep_event_tap(fake)
+    assert fake._create_event_tap() == "tap"  # pynput creates it on its thread
+
+    for disabled in (0xFFFFFFFE, 0xFFFFFFFF):
+        assert listener._intercept_dictation_keys(disabled, "evt") == "evt"
+
+    assert _FakeQuartz.enabled == [("tap", True), ("tap", True)]
+
+
+def test_keep_event_tap_tolerates_a_pynput_without_the_hook() -> None:
+    listener = HotkeyListener("ctrl+shift+space")
+    listener._keep_event_tap(object())  # no _create_event_tap: nothing to wrap
+    assert listener._event_tap is None

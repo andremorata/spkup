@@ -19,6 +19,7 @@ def _no_real_desktop_side_effects(monkeypatch):
     monkeypatch.setattr(spkup.app, "is_accessibility_trusted", lambda: False)
     monkeypatch.setattr(spkup.app, "request_accessibility_trust", lambda: False)
     monkeypatch.setattr(spkup.app, "paste_clipboard", lambda: None)
+    monkeypatch.setattr(spkup.app, "modifier_keys_held", lambda: False)
     monkeypatch.setattr(spkup.app, "frontmost_app", lambda: None)
     monkeypatch.setattr(spkup.app, "focused_text_rect", lambda _app: None)
     monkeypatch.setattr(spkup.app, "reactivate_if_needed", lambda _app: False)
