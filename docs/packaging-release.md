@@ -64,6 +64,8 @@ The macOS ARM64 release artifact is additive and does not replace the Windows ba
 
 The macOS artifact must be built on an Apple Silicon runner or host and the packaged executable must report `arm64` via `file`.
 
+The bundled OpenSSL looks for CA certificates under the build machine's Python install (`/Library/Frameworks/Python.framework/.../etc/openssl` on the CI runner, `/opt/homebrew/etc/openssl@3` on a Homebrew build). Users' Macs usually have neither, so the frozen macOS app sets `SSL_CERT_FILE` to the bundled `certifi` CA file at startup (`__main__._use_bundled_ca_certificates`). A local Homebrew build can hide this problem, so test HTTPS (the update check) with the CI ZIP.
+
 Current platform baselines do not yet promise:
 
 - Apple Developer ID signing (macOS uses a self-signed identity, see §7)

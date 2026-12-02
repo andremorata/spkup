@@ -13,6 +13,12 @@ and the source `__version__`.
 ### Changed
 - macOS release builds are signed with a stable self-signed identity when the repository has it, so Accessibility, Input Monitoring and Microphone grants survive updates. The first signed version asks for them once more.
 
+## [0.4.1] — 2026-12-02
+
+### Fixed
+- macOS: v0.4.0 quit a second after opening when the Accessibility permission was missing, which is always the case right after an update. The read-aloud notice now waits for the menu-bar icon, and an unexpected error in the app is logged instead of closing it.
+- macOS: the downloaded app could not reach HTTPS servers (update check, OpenAI, ElevenLabs) and logged `CERTIFICATE_VERIFY_FAILED`. It now uses the CA certificates bundled with the app.
+
 ## [0.4.0] — 2026-12-02
 
 ### Added

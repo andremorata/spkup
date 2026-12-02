@@ -88,13 +88,42 @@ def _ensure_std_streams() -> None:
                 pass
 
 
+def _use_bundled_ca_certificates() -> None:
+    """Point OpenSSL at certifi's CA bundle in the frozen macOS app.
+
+    The bundled OpenSSL looks for CAs under the build machine's Python install
+    (``/Library/Frameworks/Python.framework/.../etc/openssl`` on CI), which does
+    not exist on users' Macs, so every HTTPS call failed certificate checks.
+    """
+    if not (is_frozen_build() and sys.platform == "darwin"):
+        return
+    try:
+        import certifi
+    except ImportError:  # pragma: no cover - certifi ships with huggingface_hub/httpx
+        return
+    os.environ.setdefault("SSL_CERT_FILE", certifi.where())
+
+
+def _log_unhandled_exception(exc_type, exc, tb) -> None:
+    """Log instead of aborting: PyQt6 calls qFatal() for a slot exception unless
+    ``sys.excepthook`` is replaced, which kills the whole tray app."""
+    if issubclass(exc_type, KeyboardInterrupt):
+        sys.__excepthook__(exc_type, exc, tb)
+        return
+    import logging
+
+    logging.getLogger("spkup").critical("Unhandled exception", exc_info=(exc_type, exc, tb))
+
+
 def _bootstrap() -> None:
     _ensure_std_streams()
     _add_windows_dll_dirs()
+    _use_bundled_ca_certificates()
 
     from spkup.logging_setup import configure_logging
 
     configure_logging()
+    sys.excepthook = _log_unhandled_exception
 
 
 def main() -> int:
