@@ -6,7 +6,12 @@ and the source `__version__`.
 
 ## [Unreleased]
 
-## [0.5.0] — 2026-12-02
+## [0.5.1] — 2026-12-02
+
+### Fixed
+- macOS release builds sign in CI again. v0.5.0 was tagged but never published, because its macOS signing step failed; the changes listed under 0.5.0 ship first in 0.5.1.
+
+## [0.5.0] — 2026-12-02 (not published)
 
 ### Added
 - Start on login now works on macOS too, and Settings → General has a Start on login switch on both platforms. It stays in sync with the tray menu and with System Settings → Login Items. On macOS it needs the packaged app.
