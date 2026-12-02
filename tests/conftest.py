@@ -23,3 +23,13 @@ def _no_real_desktop_side_effects(monkeypatch):
     monkeypatch.setattr(spkup.app, "frontmost_app", lambda: None)
     monkeypatch.setattr(spkup.app, "focused_text_rect", lambda _app: None)
     monkeypatch.setattr(spkup.app, "reactivate_if_needed", lambda _app: False)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_keychain(monkeypatch):
+    """Never read or write the developer's real keychain; it can block on an access prompt."""
+    import keyring
+
+    monkeypatch.setattr(keyring, "get_password", lambda *_args: None)
+    monkeypatch.setattr(keyring, "set_password", lambda *_args: None)
+    monkeypatch.setattr(keyring, "delete_password", lambda *_args: None)
