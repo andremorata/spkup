@@ -6,6 +6,8 @@ and the source `__version__`.
 
 ## [Unreleased]
 
+## [0.4.0] — 2026-12-02
+
 ### Added
 - macOS: the dictation is pasted where your cursor is (Settings → General → Paste into the focused app, on by default). Needs the Accessibility permission; without it the text is only copied.
 - New recording pill: it floats just above the text cursor (macOS), keeps the red dot, and shows a still waveform that swells with your voice instead of a fast scrolling graph. Hover it (macOS) for the elapsed time, a cancel button (Esc) and a finish button (↵ or your hotkey). It also shows the current stage: Transcribing, Polishing, Pasted or Copied.
