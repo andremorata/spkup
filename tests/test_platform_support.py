@@ -37,7 +37,7 @@ def test_macos_paths_use_library_locations(tmp_path) -> None:
 
 def test_platform_capabilities_are_explicit() -> None:
     assert ps.supports_autostart("win32") is True
-    assert ps.supports_autostart("darwin") is False
+    assert ps.supports_autostart("darwin") is True
     assert ps.supports_playback_mute("win32") is True
     assert ps.supports_playback_mute("darwin") is False
     assert ps.requires_cuda_packaging_validation("win32") is True
