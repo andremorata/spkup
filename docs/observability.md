@@ -102,3 +102,7 @@ Useful filters:
 - `transcriber` logger for inference problems
 - `hotkey` logger for missed key events
 - `post_processing` logger for LLM latency and fallbacks. The API key is never logged
+
+## Unhandled exceptions
+
+`__main__._bootstrap` replaces `sys.excepthook`, so an exception that escapes a Qt slot is logged as CRITICAL `Unhandled exception` with the traceback instead of PyQt6 calling `qFatal()` and aborting the app. The app keeps running; check the log for the traceback.
