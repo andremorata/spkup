@@ -45,7 +45,8 @@ QT_QPA_PLATFORM=offscreen PYTHONPATH=src pytest
 | `platform_support.py` | `tests/test_platform_support.py` | Platform tags, paths, feature capabilities, and artifact names |
 | platform-sensitive imports | `tests/test_platform_imports.py` | Config, logging, model manager, autostart, updater, and playback modules import on macOS without Windows-only env/modules |
 | `accessibility.py` | `tests/test_accessibility.py` | Platform gating, trust detection via mocked `ApplicationServices`, prompt option passed, settings deep link, pyobjc-missing fallback |
-| `autostart.py` | `tests/test_autostart.py` | Enable/disable/query with mocked `winreg`; unsupported-platform behavior |
+| `autostart.py` | `tests/test_autostart.py` | Enable/disable/query with mocked `winreg` and a fake `SMAppService`; approval opens Login Items; unregister skipped when not registered; macOS source run unavailable |
+| `settings_dialog.py` (start on login) | `tests/test_settings_autostart.py` | Switch shows the system state, Save enables/disables only on change, disabled when unavailable |
 | `playback_mute.py` | `tests/test_playback_mute.py` | Snapshot/restore behavior, already-muted path, backend failure handling, restore retry, re-entry guard |
 | `app.py` (playback-mute lifecycle) | `tests/test_app_playback_mute.py` | Begin-recording mute path, delayed-start no-op path, stop/error/cleanup restore behavior with mocked Qt-heavy dependencies |
 | `app.py` (tray toggle + trigger guards) | `tests/test_app_trigger_guards.py` | Tray activation reasons, shared start/stop request gating, redundant trigger suppression after cancel/error/finalize, legitimate stop while active |
@@ -69,7 +70,7 @@ These are the checks that are suitable for repeatable automated execution. They 
 CI covers the automated checks above:
 
 - Pure Python unit tests under `tests/`
-- Mocked behavior for config, hotkey parsing, recorder lifecycle, platform path management, model path management, clipboard integration, Windows autostart registry calls, playback-mute controller and app lifecycle rules, update asset selection, and transcription history rules
+- Mocked behavior for config, hotkey parsing, recorder lifecycle, platform path management, model path management, clipboard integration, Windows and macOS autostart calls, playback-mute controller and app lifecycle rules, update asset selection, and transcription history rules
 - Regression tests for defects that can be reproduced without a live Qt desktop session, real audio devices, or GPU execution
 - Windows frozen-bundle packaging validation for critical CUDA/cuDNN DLLs via `python -m spkup.packaging_validation dist\spkup`
 - macOS ARM64 CI packaging validation that asserts the runner and packaged executable are arm64
@@ -97,6 +98,7 @@ These modules involve Qt widget painting, hardware I/O, or CUDA inference — no
 | `settings_dialog.py` | Dialog opens; hotkey capture works; save writes to `config.json` |
 | Vocabulary / AI Cleanup pages + `post_processing.py` | Dictate "Tempobase", "spkup" and "Diagnet" in three setups: vocabulary only, Ollama with the default local model, and OpenAI. Check the log for post-processing latency. Stop Ollama mid-use: the raw text still lands in the clipboard and a WARNING is logged. The OpenAI key shows up in Keychain Access / Credential Manager under `spkup`, never in `config.json` or the log. Packaged builds on both platforms read the stored key |
 | `read_aloud.py` (macOS) | Select text in TextEdit (Accessibility path) and in Chrome or VS Code (Cmd+C path), press `ctrl+shift+r`: reading starts, and the clipboard holds what it held before. Press the shortcut again, then Esc, mid-sentence: audio stops at once. Without an ElevenLabs key, Luciana (Enhanced) reads; with a key, Fernanda reads and the log shows `first ElevenLabs audio after`; with Wi-Fi off and a key, Luciana reads and a notification explains why. Without Accessibility, the native prompt and a notification appear. Packaged build reads the stored key |
+| `autostart.py` (start on login) | Packaged app: turn on Start on login in Settings → the tray item is checked, and spkup is in the Run key (Windows) or System Settings → General → Login Items (macOS); log out and in, spkup starts. Turn it off in Login Items → the tray item and Settings show it off. On a macOS source run the switch is disabled and the tray item is absent |
 | `playback_mute.py` + recording flow | On Windows, enabling **Mute playback while recording** mutes only during active capture, restores the exact prior mute state on stop, restores after recording error or app quit, and behaves the same for hold-to-record and quick-tap toggle flows. On macOS the control is unavailable. |
 | `transcription_history_window.py` | Window shows newest-first session entries; copy/delete act on the selected entry; close/reopen preserves session history while the app stays running |
 | `app.py` (trigger suppression) | On Windows, rapid repeated tray clicks or hotkey retriggers within 1 second after stop/cancel/error/finalize do not start extra recording/transcription work, and a legitimate stop while recording is active is never blocked |

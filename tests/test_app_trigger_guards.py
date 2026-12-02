@@ -204,3 +204,16 @@ def test_transcription_finish_sets_suppression_window(monkeypatch) -> None:
         app._on_transcription_finished("hello")
 
     assert app._start_trigger_suppression_until == 40.0 + TRIGGER_SUPPRESSION_WINDOW_S
+
+
+def test_autostart_toggle_failure_resyncs_tray_item_with_system() -> None:
+    """A failed toggle must not crash the slot and must show the real state again."""
+    app = QObject.__new__(App)
+    QObject.__init__(app)
+    app._autostart_action = MagicMock()
+    with patch("spkup.app.enable_autostart", side_effect=RuntimeError("denied")), patch(
+        "spkup.app.is_autostart_enabled", return_value=False
+    ):
+        app._on_autostart_toggled(True)
+
+    app._autostart_action.setChecked.assert_called_once_with(False)

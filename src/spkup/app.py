@@ -23,13 +23,18 @@ from spkup.accessibility import (
 )
 from spkup.audio_devices import describe as describe_device
 from spkup.audio_devices import list_input_devices, resolve_device, spec_from_device
-from spkup.autostart import disable_autostart, enable_autostart, is_autostart_enabled
+from spkup.autostart import (
+    autostart_available,
+    disable_autostart,
+    enable_autostart,
+    is_autostart_enabled,
+)
 from spkup.clipboard import copy_to_clipboard, modifier_keys_held, paste_clipboard
 from spkup.config import AppConfig, CONFIG_PATH, load, save
 from spkup.hotkey import HotkeyListener
 from spkup.model_manager import is_downloaded
 from spkup.overlay import OverlayState, OverlayWidget, format_hotkey
-from spkup.platform_support import is_macos, supports_autostart, supports_playback_mute
+from spkup.platform_support import is_macos, supports_playback_mute
 from spkup.playback_mute import PlaybackMuteController
 from spkup.read_aloud import ReadAloud
 from spkup.recorder import AudioRecorder
@@ -198,12 +203,13 @@ class App(QObject):
         settings_action.triggered.connect(self._on_settings)
         self._menu.addSeparator()
         self._autostart_action: QAction | None = None
-        if supports_autostart():
+        if autostart_available():
             self._autostart_action = self._menu.addAction("Start on login")
             assert self._autostart_action is not None
             self._autostart_action.setCheckable(True)
-            self._autostart_action.setChecked(is_autostart_enabled())
             self._autostart_action.triggered.connect(self._on_autostart_toggled)
+            # The system owns this state (Settings, System Settings), so reread it on every open.
+            self._menu.aboutToShow.connect(self._sync_autostart_action)
             self._menu.addSeparator()
         history_action = self._menu.addAction("Recent transcriptions")
         assert history_action is not None
@@ -1030,17 +1036,21 @@ class App(QObject):
         else:
             _log.warning("No audio available for retry")
 
-    def _on_autostart_toggled(self, checked: bool) -> None:
-        if not supports_autostart():
-            _log.info("Ignoring autostart toggle on unsupported platform")
-            return
+    def _sync_autostart_action(self) -> None:
+        if self._autostart_action is not None:
+            self._autostart_action.setChecked(is_autostart_enabled())
 
-        if checked:
-            enable_autostart()
-            _log.info("Autostart enabled")
-        else:
-            disable_autostart()
-            _log.info("Autostart disabled")
+    def _on_autostart_toggled(self, checked: bool) -> None:
+        try:
+            if checked:
+                enable_autostart()
+                _log.info("Autostart enabled")
+            else:
+                disable_autostart()
+                _log.info("Autostart disabled")
+        except Exception:
+            _log.exception("Could not change start on login")
+        self._sync_autostart_action()
 
     # ---------- Lifecycle ----------------------------------------------------
 

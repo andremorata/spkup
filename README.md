@@ -11,6 +11,7 @@ Push-to-talk speech-to-text for Windows and Apple Silicon macOS. Hold a hotkey o
 - Small floating pill above the text cursor (macOS) with a calm waveform that swells with your voice and a red recording dot. Hover it for the elapsed time, cancel (Esc) and finish (↵ or your hotkey). It then shows Transcribing, Polishing and Pasted / Copied
 - Fast: Whisper and the local LLM load while you speak, and dictations under 15 words skip the LLM. About 0.2 s from release to text for a short phrase and 1.7 s for 30 s of speech with AI Cleanup on (M5 Max, `medium`, `gemma4:e4b`)
 - Lives in the system tray; zero friction
+- Start on login: Settings → General, or the tray menu. On macOS spkup appears under System Settings → General → Login Items. macOS needs the packaged app; a source run cannot register itself
 - Startup update checks against GitHub Releases, enabled by default and confirm-before-apply
 
 **Supported platforms:** Windows 11 x64 and macOS ARM64 / Apple Silicon, Python 3.12.

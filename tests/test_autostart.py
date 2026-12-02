@@ -19,7 +19,46 @@ def fake_winreg(monkeypatch):
     )
     monkeypatch.setattr(autostart, "_winreg", module)
     monkeypatch.setattr(autostart, "supports_autostart", lambda: True)
+    monkeypatch.setattr(autostart, "is_macos", lambda: False)
     return module
+
+
+class _FakeSMAppService:
+    """Stands in for SMAppService; status values match SMAppServiceStatus."""
+
+    status_value = 3  # notFound
+    register_result = (True, None)
+    opened_settings = False
+
+    @classmethod
+    def mainAppService(cls):
+        return cls()
+
+    @classmethod
+    def openSystemSettingsLoginItems(cls):
+        cls.opened_settings = True
+
+    def status(self):
+        return type(self).status_value
+
+    def registerAndReturnError_(self, _error):
+        if self.register_result[0]:
+            type(self).status_value = 1
+        return self.register_result
+
+    def unregisterAndReturnError_(self, _error):
+        type(self).status_value = 0
+        return (True, None)
+
+
+@pytest.fixture
+def fake_sm(monkeypatch):
+    service = type("Service", (_FakeSMAppService,), {})
+    monkeypatch.setattr(autostart, "supports_autostart", lambda: True)
+    monkeypatch.setattr(autostart, "is_macos", lambda: True)
+    monkeypatch.setattr(autostart.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(autostart, "_sm_app_service_class", lambda: service)
+    return service
 
 
 def test_exe_command_uses_python_module_in_dev_mode():
@@ -90,3 +129,56 @@ def test_enable_autostart_raises_when_unsupported(monkeypatch):
 
     with pytest.raises(autostart.AutostartUnavailableError):
         autostart.enable_autostart()
+
+
+def test_macos_dev_checkout_cannot_autostart(monkeypatch):
+    """A plain python process is not an .app bundle, so SMAppService cannot register it."""
+    monkeypatch.setattr(autostart, "supports_autostart", lambda: True)
+    monkeypatch.setattr(autostart, "is_macos", lambda: True)
+    monkeypatch.delattr(autostart.sys, "frozen", raising=False)
+
+    assert autostart.autostart_available() is False
+    assert autostart.is_autostart_enabled() is False
+    with pytest.raises(autostart.AutostartUnavailableError):
+        autostart.enable_autostart()
+
+
+def test_macos_enable_registers_main_app_service(fake_sm):
+    assert autostart.is_autostart_enabled() is False
+
+    autostart.enable_autostart()
+
+    assert autostart.is_autostart_enabled() is True
+    assert fake_sm.opened_settings is False
+
+
+def test_macos_enable_opens_login_items_when_approval_is_needed(fake_sm):
+    fake_sm.registerAndReturnError_ = lambda self, _e: (True, None)
+    fake_sm.status_value = 2  # requiresApproval
+
+    autostart.enable_autostart()
+
+    assert fake_sm.opened_settings is True
+    assert autostart.is_autostart_enabled() is False
+
+
+def test_macos_enable_raises_on_register_failure(fake_sm):
+    fake_sm.register_result = (False, "denied")
+
+    with pytest.raises(RuntimeError, match="denied"):
+        autostart.enable_autostart()
+
+
+def test_macos_disable_unregisters(fake_sm):
+    fake_sm.status_value = 1
+
+    autostart.disable_autostart()
+
+    assert autostart.is_autostart_enabled() is False
+
+
+def test_macos_disable_skips_unregister_when_not_registered(fake_sm):
+    """SMAppService errors on unregister when nothing is registered."""
+    fake_sm.unregisterAndReturnError_ = lambda self, _e: pytest.fail("unregister called")
+
+    autostart.disable_autostart()  # must not raise
