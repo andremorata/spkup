@@ -6,6 +6,13 @@ and the source `__version__`.
 
 ## [Unreleased]
 
+### Added
+- Settings → About: current version, available version, a link to the release notes, **Check now** and **Update**.
+- macOS: updates install themselves after you confirm. spkup downloads the release ZIP, checks its size and SHA-256, swaps `spkup.app` where it is installed and restarts. If the new version does not start, the previous one comes back.
+
+### Changed
+- macOS release builds are signed with a stable self-signed identity when the repository has it, so Accessibility, Input Monitoring and Microphone grants survive updates. The first signed version asks for them once more.
+
 ## [0.4.0] — 2026-12-02
 
 ### Added

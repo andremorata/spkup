@@ -182,3 +182,26 @@ def test_select_available_update_returns_none_without_target_platform_asset() ->
         )
         is None
     )
+
+
+def test_select_available_update_reads_github_sha256_digest() -> None:
+    update = select_available_update(
+        [
+            _release(
+                "0.2.4",
+                assets=[
+                    {
+                        "name": "spkup-0.2.4-macos-arm64.zip",
+                        "browser_download_url": "https://example.test/mac.zip",
+                        "size": 5,
+                        "digest": "sha256:ABC123",
+                    }
+                ],
+            )
+        ],
+        "0.2.3",
+        platform_tag="macos-arm64",
+    )
+
+    assert update is not None
+    assert update.asset.sha256 == "abc123"

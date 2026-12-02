@@ -66,10 +66,9 @@ The macOS artifact must be built on an Apple Silicon runner or host and the pack
 
 Current platform baselines do not yet promise:
 
-- Code signing
+- Apple Developer ID signing (macOS uses a self-signed identity, see §7)
 - Installer UX
 - macOS notarization
-- macOS automatic update apply
 - Intel macOS or Linux artifacts
 
 ---
@@ -201,14 +200,45 @@ Packaged builds check GitHub Releases on startup by default. The runtime updater
   - Windows: `spkup-X.Y.Z-windows-x64.zip`
   - macOS ARM64: `spkup-X.Y.Z-macos-arm64.zip`
 - The user is prompted before any download or apply step.
-- Source/development runs can detect that an update exists, but automatic apply is only supported in frozen Windows builds.
-- macOS packaged builds detect matching releases and show manual-update guidance; automatic apply is deferred until a signing/notarization strategy exists.
+- Source/development runs can detect that an update exists, but automatic apply is only supported in frozen builds.
+- The download must match the asset `size` and the `digest` (SHA-256) that the GitHub Releases API reports for it. GitHub computes the digest on upload, so the workflows publish no separate checksum file.
 
-The apply flow is staged because Windows cannot safely overwrite the running executable. After the user confirms, Spkup downloads the ZIP under `%LOCALAPPDATA%/spkup/updates`, validates that it contains the expected `spkup.exe`, launches a helper PowerShell process, exits, and lets the helper extract and start the new bundle.
+The apply flow is staged because neither platform can safely replace the running app. After the user confirms, spkup downloads the ZIP under the platform update staging folder.
+
+- Windows: validates that the ZIP contains the expected `spkup.exe`, launches a helper PowerShell process, exits, and lets the helper extract and start the new bundle.
+- macOS: extracts the ZIP with `ditto` into `.spkup-update-X.Y.Z/` in the folder that holds the installed `spkup.app` (same volume, so the swap is a rename). It checks the bundle id, the version, `codesign --verify --deep --strict`, and, when the installed app is signed with a certificate, that the new app satisfies the installed app's designated requirement. A helper bash process waits for spkup to quit, moves the old app into the staging folder, moves the new one in, opens it, and puts the old one back if the new one is not running 15 s later. Its log is `~/Library/Caches/spkup/updates/X.Y.Z/apply-update.log`. The folder must be writable by the user; a translocated app (run from the ZIP without moving it) is refused. Files downloaded with `urllib` get no `com.apple.quarantine` attribute, so Gatekeeper does not block the new app.
 
 Current limitations:
 
-- Release ZIPs are not code-signed.
-- No separate checksum or signature artifact is verified.
+- Windows ZIPs are not code-signed.
+- The SHA-256 comes from the same GitHub API response as the download URL, so it protects against corruption and partial downloads, not against a compromised GitHub account.
 - There is no channel selector yet; scheduled releases are treated as the active release stream by design.
 - macOS artifacts are unsigned and non-notarized.
+
+---
+
+## 7. macOS Signing Identity
+
+macOS ties Accessibility, Input Monitoring and Microphone grants to the app's designated requirement. PyInstaller signs ad hoc, which pins one build's `cdhash`, so every new build looks like a different app and the grants stop working. `scripts/sign-macos.sh` re-signs `spkup.app` with the stable self-signed identity "spkup Code Signing". The requirement then becomes `identifier "dev.andremorata.spkup" and certificate leaf = H"<cert>"`, which every build signed with the same certificate satisfies.
+
+`release.yml`, `nightly.yml` and `scripts/build-macos.sh` run the script. CI reads the identity from the `MACOS_SIGNING_P12_BASE64` and `MACOS_SIGNING_P12_PASSWORD` repository secrets. Local builds use the identity from your keychain. Without either, the script keeps the ad hoc signature and prints a warning.
+
+One-time setup, on a Mac, with Homebrew `openssl` (OpenSSL 3):
+
+```bash
+openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj "/CN=spkup Code Signing" \
+  -addext "keyUsage=critical,digitalSignature" \
+  -addext "extendedKeyUsage=critical,codeSigning" \
+  -keyout spkup-signing.key -out spkup-signing.crt
+openssl pkcs12 -export -legacy -inkey spkup-signing.key -in spkup-signing.crt \
+  -out spkup-signing.p12            # prompts for an export password
+gh secret set MACOS_SIGNING_P12_PASSWORD -R andremorata/spkup     # paste the export password
+base64 -i spkup-signing.p12 | gh secret set MACOS_SIGNING_P12_BASE64 -R andremorata/spkup
+security import spkup-signing.p12 -k ~/Library/Keychains/login.keychain-db -T /usr/bin/codesign
+rm spkup-signing.key spkup-signing.crt
+```
+
+Keep `spkup-signing.p12` and its password in a password manager. Losing it means a new certificate, and every user grants the permissions once more. Anyone holding it can sign an app that inherits spkup's grants, so never commit it.
+
+The first signed release still asks for the permissions once, because the installed ad hoc app's grants pin its `cdhash`. From then on the grants carry over. The certificate is not trusted by Gatekeeper; that is fine because the in-app updater's download carries no quarantine attribute, and a first install from the browser still needs the usual right-click → Open.
+
