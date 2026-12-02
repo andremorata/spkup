@@ -46,6 +46,8 @@ SYSTEM_VOICE = "Luciana (Enhanced)"
 COPY_POLL_MS = 20
 MODIFIER_RELEASE_TIMEOUT_S = 1.0
 COPY_TIMEOUT_S = 0.5
+# A Cmd+C that lands after the timeout still replaces the clipboard; watch this long to undo it.
+LATE_COPY_WATCH_S = 2.0
 _VK_ANSI_C = 8
 _VK_ESCAPE = 53
 _SPECIAL_VK = {
@@ -269,6 +271,7 @@ class ReadAloud(QObject):
         self._snapshot: list[dict] = []
         self._change_count = 0
         self._copy_posted = False
+        self._late_watch = False
         self._deadline = 0.0
         self._started_at = 0.0
 
@@ -313,7 +316,7 @@ class ReadAloud(QObject):
             self.stop()
 
     def is_active(self) -> bool:
-        return self._copy_timer.isActive() or (
+        return (self._copy_timer.isActive() and not self._late_watch) or (
             self._worker is not None and self._worker.isRunning()
         )
 
@@ -332,19 +335,31 @@ class ReadAloud(QObject):
         self._snapshot = _snapshot_pasteboard(self._pasteboard)
         self._change_count = self._pasteboard.changeCount()
         self._copy_posted = False
+        self._late_watch = False
         self._deadline = time.monotonic() + MODIFIER_RELEASE_TIMEOUT_S
         self._copy_timer.start()
         self._poll_copy()
 
     def stop(self) -> None:
-        if self._copy_timer.isActive():
-            self._finish_copy()
+        if self._copy_timer.isActive() and not self._late_watch:
+            if self._copy_posted:
+                # Cmd+C is already on its way; keep watching so its copy can still be undone.
+                self._late_watch = True
+                self._deadline = time.monotonic() + LATE_COPY_WATCH_S
+            else:
+                self._finish_copy()
         if self._worker is not None:
             self._worker.stop()
 
     def _poll_copy(self) -> None:
         now = time.monotonic()
+        pasteboard = self._pasteboard
+        changed = pasteboard.changeCount() != self._change_count
         if not self._copy_posted:
+            if changed:
+                # Someone else (a dictation finishing) wrote before our Cmd+C: keep that instead.
+                self._snapshot = _snapshot_pasteboard(pasteboard)
+                self._change_count = pasteboard.changeCount()
             # Cmd+C posted while the shortcut's modifiers are down would arrive as Ctrl+Shift+Cmd+C.
             if _modifiers_held() and now < self._deadline:
                 return
@@ -352,22 +367,32 @@ class ReadAloud(QObject):
             self._copy_posted = True
             self._deadline = now + COPY_TIMEOUT_S
             return
-        if self._pasteboard.changeCount() != self._change_count:
+        if changed:
+            # The first write after our Cmd+C is the copy. Restore in this same tick, so nothing
+            # written later (a dictation result) gets overwritten by the snapshot.
             from AppKit import NSPasteboardTypeString
 
-            text = (self._pasteboard.stringForType_(NSPasteboardTypeString) or "").strip()
-            if text:
+            text = (pasteboard.stringForType_(NSPasteboardTypeString) or "").strip()
+            if text or self._late_watch or now >= self._deadline:
+                _restore_pasteboard(pasteboard, self._snapshot)
+                late = self._late_watch
                 self._finish_copy()
-                self._speak(text)
+                if text and not late:
+                    self._speak(text)
+                elif not late:
+                    self.notice.emit(NO_SELECTION_MESSAGE)
                 return
         if now >= self._deadline:
-            self._finish_copy()
+            if self._late_watch:
+                self._finish_copy()
+                return
             self.notice.emit(NO_SELECTION_MESSAGE)
+            self._late_watch = True
+            self._deadline = now + LATE_COPY_WATCH_S
 
     def _finish_copy(self) -> None:
         self._copy_timer.stop()
-        if self._pasteboard is not None and self._pasteboard.changeCount() != self._change_count:
-            _restore_pasteboard(self._pasteboard, self._snapshot)
+        self._late_watch = False
         self._pasteboard = None
         self._snapshot = []
 

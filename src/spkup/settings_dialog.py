@@ -868,6 +868,15 @@ class SettingsDialog(QDialog):
         )
 
     def _on_save(self) -> None:
+        if is_macos() and parse_hotkey(self._config.read_aloud_hotkey) == parse_hotkey(
+            self._config.hotkey
+        ):
+            QMessageBox.warning(
+                self,
+                "Shortcut already in use",
+                "The read-aloud shortcut must differ from the push-to-talk shortcut.",
+            )
+            return
         if self._post_processing_toggle.isChecked() and not (
             self._base_url_edit.text().strip() and self._llm_model_edit.text().strip()
         ):

@@ -212,3 +212,21 @@ def test_elevenlabs_key_written_to_keyring_and_never_to_config(monkeypatch, dial
     kr.set_password.assert_called_once_with(KEYRING_SERVICE, "elevenlabs-api-key", "el-new")
     assert saved[0].read_aloud_hotkey == "ctrl+alt+r"
     assert "el-new" not in repr(saved[0])
+
+
+def test_read_aloud_shortcut_equal_to_dictation_shortcut_blocks_save(
+    monkeypatch, dialog_factory
+) -> None:
+    monkeypatch.setattr("spkup.settings_dialog.is_macos", lambda *a, **k: True)
+    warnings = []
+    monkeypatch.setattr(
+        "spkup.settings_dialog.QMessageBox.warning", lambda *a: warnings.append(a[1])
+    )
+    dialog, _ = dialog_factory(AppConfig(hotkey="ctrl+shift+space"))
+    saved: list[AppConfig] = []
+    dialog.settings_saved.connect(saved.append)
+
+    dialog._read_aloud_hotkey_edit.hotkey_changed.emit("shift+ctrl+space")
+    dialog._on_save()
+
+    assert saved == [] and warnings == ["Shortcut already in use"]

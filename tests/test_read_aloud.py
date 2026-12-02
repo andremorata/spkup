@@ -194,3 +194,117 @@ def test_handle_key_toggles_on_exact_combo_and_stops_on_esc(monkeypatch):
     controller.handle_key(53, 1 << 20)
 
     assert calls == ["toggle", "stop"]
+
+
+class _FakePasteboard:
+    def __init__(self, text="original"):
+        self.count = 1
+        self.text = text
+
+    def changeCount(self):
+        return self.count
+
+    def stringForType_(self, _kind):
+        return self.text
+
+    def write(self, text):
+        self.count += 1
+        self.text = text
+
+
+@pytest.fixture
+def copy_flow(monkeypatch):
+    """ReadAloud on the Cmd+C path with a fake pasteboard, clock and restore."""
+    board = _FakePasteboard()
+    clock = {"now": 100.0}
+    posted, restored, spoken = [], [], []
+    monkeypatch.setitem(
+        sys.modules,
+        "AppKit",
+        types.SimpleNamespace(
+            NSPasteboard=types.SimpleNamespace(generalPasteboard=lambda: board),
+            NSPasteboardTypeString="public.utf8-plain-text",
+        ),
+    )
+    monkeypatch.setattr(read_aloud.time, "monotonic", lambda: clock["now"])
+    monkeypatch.setattr(read_aloud, "selected_text_via_accessibility", lambda: "")
+    monkeypatch.setattr(read_aloud, "_modifiers_held", lambda: False)
+    monkeypatch.setattr(read_aloud, "_post_copy", lambda: posted.append(True))
+    monkeypatch.setattr(read_aloud, "_snapshot_pasteboard", lambda pb: [pb.text])
+    monkeypatch.setattr(
+        read_aloud, "_restore_pasteboard", lambda pb, snap: (restored.append(snap[0]), pb.write(snap[0]))
+    )
+    monkeypatch.setattr(ReadAloud, "_speak", lambda self, text: spoken.append(text))
+    controller = ReadAloud("ctrl+shift+r")
+    notices = []
+    controller.notice.connect(notices.append)
+    return types.SimpleNamespace(
+        c=controller, board=board, clock=clock, posted=posted, restored=restored,
+        spoken=spoken, notices=notices,
+    )
+
+
+def test_copy_is_spoken_and_clipboard_restored(copy_flow):
+    f = copy_flow
+    f.c.toggle()  # posts Cmd+C on the first poll
+    assert f.posted == [True]
+
+    f.board.write("selected")
+    f.c._poll_copy()
+
+    assert f.spoken == ["selected"] and f.restored == ["original"]
+    assert f.board.text == "original" and not f.c._copy_timer.isActive()
+
+
+def test_late_copy_after_timeout_is_still_restored(copy_flow):
+    f = copy_flow
+    f.c.toggle()
+    f.clock["now"] += read_aloud.COPY_TIMEOUT_S
+    f.c._poll_copy()
+    assert f.notices == [read_aloud.NO_SELECTION_MESSAGE] and not f.c.is_active()
+
+    f.clock["now"] += 1.0
+    f.board.write("slow copy")
+    f.c._poll_copy()
+
+    assert f.board.text == "original" and f.spoken == []
+    assert not f.c._copy_timer.isActive()
+
+
+def test_esc_after_cmd_c_still_restores_the_late_copy(copy_flow):
+    f = copy_flow
+    f.c.toggle()
+    f.c.stop()
+    assert not f.c.is_active()
+
+    f.board.write("copy after esc")
+    f.c._poll_copy()
+
+    assert f.board.text == "original" and f.spoken == []
+
+
+def test_late_watch_ends_without_touching_the_clipboard(copy_flow):
+    f = copy_flow
+    f.c.toggle()
+    f.clock["now"] += read_aloud.COPY_TIMEOUT_S
+    f.c._poll_copy()
+    f.clock["now"] += read_aloud.LATE_COPY_WATCH_S
+    f.c._poll_copy()
+
+    assert not f.c._copy_timer.isActive() and f.restored == []
+
+
+def test_dictation_written_before_cmd_c_is_what_gets_restored(copy_flow, monkeypatch):
+    f = copy_flow
+    held = {"value": True}
+    monkeypatch.setattr(read_aloud, "_modifiers_held", lambda: held["value"])
+    f.c.toggle()  # waits for the shortcut's modifiers
+    assert f.posted == []
+
+    f.board.write("dictated text")  # a dictation finishes during the wait
+    held["value"] = False
+    f.c._poll_copy()  # re-snapshots, then posts Cmd+C
+    f.board.write("selected")
+    f.c._poll_copy()
+
+    assert f.spoken == ["selected"] and f.board.text == "dictated text"
