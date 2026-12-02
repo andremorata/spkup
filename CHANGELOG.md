@@ -6,6 +6,8 @@ and the source `__version__`.
 
 ## [Unreleased]
 
+## [0.5.0] — 2026-12-02
+
 ### Added
 - Start on login now works on macOS too, and Settings → General has a Start on login switch on both platforms. It stays in sync with the tray menu and with System Settings → Login Items. On macOS it needs the packaged app.
 - Settings → About: current version, available version, a link to the release notes, **Check now** and **Update**.
