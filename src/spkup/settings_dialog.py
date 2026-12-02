@@ -390,6 +390,19 @@ class SettingsDialog(QDialog):
             self._hotkey_edit,
             "Hold to record, release to transcribe. Click the field, then press the keys.",
         )
+        self._auto_paste_checkbox = QCheckBox()
+        self._auto_paste_checkbox.setChecked(config.auto_paste and is_macos())
+        self._auto_paste_checkbox.setEnabled(is_macos())
+        self._auto_paste_checkbox.toggled.connect(
+            lambda checked: setattr(self._config, "auto_paste", checked)
+        )
+        shortcut.row(
+            "Paste into the focused app",
+            self._auto_paste_checkbox,
+            "Types the text where your cursor is. Needs the Accessibility permission."
+            if is_macos()
+            else "Available on macOS only. The text is copied to the clipboard.",
+        )
 
         self._mic_combo = QComboBox()
         self._mic_combo.setFixedWidth(260)
@@ -447,7 +460,9 @@ class SettingsDialog(QDialog):
         overlay.row(
             "Overlay position",
             self._overlay_combo,
-            "Where the recording indicator appears on screen.",
+            "Where the recording indicator appears when spkup cannot find the text cursor."
+            if is_macos()
+            else "Where the recording indicator appears on screen.",
         )
 
         self._updates_checkbox = QCheckBox()

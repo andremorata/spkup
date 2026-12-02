@@ -22,6 +22,9 @@ _qapp: QApplication = QApplication.instance() or QApplication(sys.argv[:1])  # t
 def _make_stub_app(duration_s: float) -> App:
     app = QObject.__new__(App)
     QObject.__init__(app)
+    app._listener = MagicMock()
+    app._paste_target = None
+    app._recording_stopped_at = 0.0
     app._config = AppConfig()
     app._last_recording_duration = duration_s
     app._overlay = MagicMock()

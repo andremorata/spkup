@@ -153,3 +153,95 @@ def open_accessibility_settings(sys_platform: str | None = None) -> None:
         subprocess.run(["open", ACCESSIBILITY_SETTINGS_URL], check=False)
     except Exception:  # pragma: no cover - defensive
         _log.exception("Failed to open Accessibility settings")
+
+
+def frontmost_app(sys_platform: str | None = None):
+    """The app that owns keyboard focus (an ``NSRunningApplication``), or None off macOS."""
+    if not is_macos(sys_platform):
+        return None
+    try:
+        from AppKit import NSWorkspace
+
+        return NSWorkspace.sharedWorkspace().frontmostApplication()
+    except Exception:  # pragma: no cover - defensive
+        _log.exception("Could not read the frontmost app")
+        return None
+
+
+def reactivate_if_needed(app) -> bool:
+    """Give focus back to *app* when a click on the overlay made spkup active.
+
+    Returns True when it had to, so the caller waits a moment before pasting.
+    """
+    if app is None:
+        return False
+    try:
+        from AppKit import NSRunningApplication
+
+        if not NSRunningApplication.currentApplication().isActive():
+            return False
+        return bool(app.activateWithOptions_(0))
+    except Exception:  # pragma: no cover - defensive
+        _log.exception("Could not reactivate the target app")
+        return False
+
+
+def focused_text_rect(app=None) -> tuple[float, float, float, float] | None:
+    """Screen rect ``(x, y, w, h)`` of the caret in *app*, else of its focused element.
+
+    Coordinates are top-left based points, the same space Qt uses for global
+    positions on macOS. Returns None when Accessibility is not granted or the
+    app exposes nothing.
+    """
+    if app is None or not is_accessibility_trusted():
+        return None
+    try:
+        from ApplicationServices import (
+            AXUIElementCopyAttributeValue,
+            AXUIElementCopyParameterizedAttributeValue,
+            AXUIElementCreateApplication,
+            AXUIElementSetAttributeValue,
+            AXUIElementSetMessagingTimeout,
+            AXValueGetValue,
+            kAXBoundsForRangeParameterizedAttribute,
+            kAXFocusedUIElementAttribute,
+            kAXPositionAttribute,
+            kAXSelectedTextRangeAttribute,
+            kAXSizeAttribute,
+            kAXValueCGPointType,
+            kAXValueCGRectType,
+            kAXValueCGSizeType,
+        )
+
+        element = AXUIElementCreateApplication(app.processIdentifier())
+        # A hung app must not freeze the recording start.
+        AXUIElementSetMessagingTimeout(element, 0.2)
+        # Electron and Chromium build their accessibility tree only when asked.
+        AXUIElementSetAttributeValue(element, "AXManualAccessibility", True)
+        _, focused = AXUIElementCopyAttributeValue(element, kAXFocusedUIElementAttribute, None)
+        if focused is None:
+            return None
+        AXUIElementSetMessagingTimeout(focused, 0.2)
+
+        _, text_range = AXUIElementCopyAttributeValue(
+            focused, kAXSelectedTextRangeAttribute, None
+        )
+        if text_range is not None:
+            _, bounds = AXUIElementCopyParameterizedAttributeValue(
+                focused, kAXBoundsForRangeParameterizedAttribute, text_range, None
+            )
+            if bounds is not None:
+                ok, rect = AXValueGetValue(bounds, kAXValueCGRectType, None)
+                if ok and rect.size.height > 0:
+                    return (rect.origin.x, rect.origin.y, rect.size.width, rect.size.height)
+
+        _, position = AXUIElementCopyAttributeValue(focused, kAXPositionAttribute, None)
+        _, size = AXUIElementCopyAttributeValue(focused, kAXSizeAttribute, None)
+        if position is None or size is None:
+            return None
+        _, point = AXValueGetValue(position, kAXValueCGPointType, None)
+        _, extent = AXValueGetValue(size, kAXValueCGSizeType, None)
+        return (point.x, point.y, extent.width, extent.height)
+    except Exception:
+        _log.debug("Could not read the focused text position", exc_info=True)
+        return None

@@ -21,6 +21,9 @@ def _make_request_stub_app(
 ) -> App:
     app = QObject.__new__(App)
     QObject.__init__(app)
+    app._listener = MagicMock()
+    app._paste_target = None
+    app._recording_stopped_at = 0.0
     app._recording_active = recording_active
     app._recording_start_pending = recording_start_pending
     app._transcribing_active = transcribing_active
@@ -38,6 +41,9 @@ def _make_full_stub_app(
 ) -> App:
     app = QObject.__new__(App)
     QObject.__init__(app)
+    app._listener = MagicMock()
+    app._paste_target = None
+    app._recording_stopped_at = 0.0
     app._config = AppConfig()
     app._recording_active = recording_active
     app._recording_start_pending = recording_start_pending
@@ -60,6 +66,9 @@ def _make_full_stub_app(
 def test_tray_left_click_starts_when_idle() -> None:
     app = QObject.__new__(App)
     QObject.__init__(app)
+    app._listener = MagicMock()
+    app._paste_target = None
+    app._recording_stopped_at = 0.0
     app._recording_active = False
     app._recording_start_pending = False
     app._request_recording_start = MagicMock()
@@ -75,6 +84,9 @@ def test_tray_left_click_stops_when_recording_or_pending() -> None:
     for active, pending in ((True, False), (False, True)):
         app = QObject.__new__(App)
         QObject.__init__(app)
+        app._listener = MagicMock()
+        app._paste_target = None
+        app._recording_stopped_at = 0.0
         app._recording_active = active
         app._recording_start_pending = pending
         app._request_recording_start = MagicMock()
@@ -89,6 +101,9 @@ def test_tray_left_click_stops_when_recording_or_pending() -> None:
 def test_tray_non_trigger_activation_is_ignored_off_macos() -> None:
     app = QObject.__new__(App)
     QObject.__init__(app)
+    app._listener = MagicMock()
+    app._paste_target = None
+    app._recording_stopped_at = 0.0
     app._recording_active = False
     app._recording_start_pending = False
     app._request_recording_start = MagicMock()
@@ -107,6 +122,9 @@ def test_tray_non_trigger_activation_is_ignored_off_macos() -> None:
 def test_tray_right_click_pops_menu_on_macos() -> None:
     app = QObject.__new__(App)
     QObject.__init__(app)
+    app._listener = MagicMock()
+    app._paste_target = None
+    app._recording_stopped_at = 0.0
     app._recording_active = False
     app._recording_start_pending = False
     app._request_recording_start = MagicMock()

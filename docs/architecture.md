@@ -60,15 +60,15 @@ flowchart TD
 | --- | --- | --- |
 | `config.py` | `AppConfig` | Settings dataclass; JSON load/save with atomic write |
 | `platform_support.py` | functions | Platform tags, path selection, platform-specific defaults, and feature capability gates |
-| `hotkey.py` | `HotkeyListener` | pynput keyboard listener; emits `recording_started` / `recording_stopped` on Qt main thread |
+| `hotkey.py` | `HotkeyListener` | pynput keyboard listener; emits `recording_started` / `recording_stopped` on Qt main thread. On macOS with Accessibility granted, the same listener installs a `darwin_intercept` hook: while `dictating`, Esc and Return emit `cancel_requested` / `finish_requested` and are swallowed so the focused app never sees them. If macOS disables that active tap (`kCGEventTapDisabledByTimeout` / `ByUserInput`), the hook re-enables it. No second listener |
 | `recorder.py` | `AudioRecorder` | sounddevice stream; accumulates float32 chunks; exposes the live input loudness via `level()` (0..1, dB-mapped by `rms_to_level`); emits `recording_finished(np.ndarray)` |
 | `transcriber.py` | `Transcriber` | Facade; owns `_TranscriptionWorker` lifecycle; busy guard; emits `transcription_finished(str)` and `post_processing_failed(str)` |
-| `transcriber.py` | `_TranscriptionWorker` | QThread worker; lazy model load; faster-whisper inference, or VAD + mlx-whisper on Apple Silicon; passes the vocabulary as `initial_prompt` (and `hotwords` on faster-whisper); then runs LLM post-processing (if enabled) and the replacements on the same thread; emits result or error |
+| `transcriber.py` | `_TranscriptionWorker` | QThread worker; lazy model load; faster-whisper inference, or VAD + mlx-whisper on Apple Silicon; passes the vocabulary as `initial_prompt` (and `hotwords` on faster-whisper); then runs LLM post-processing (if enabled and the text has 15 words or more, announced by `post_processing_started`) and the replacements on the same thread; emits result or error. `warm_up(config)` loads Whisper, the VAD and the local LLM from a plain thread when recording starts |
 | `post_processing.py` | `post_process`, `apply_replacements` | OpenAI-compatible `POST {base_url}/chat/completions` via `urllib` (20 s timeout); returns the raw text on any failure. Reads the OpenAI key from `keyring` (service `spkup`, user `openai-api-key`). Whole-word, case-insensitive replacements |
 | `model_manager.py` | `ModelManager` | Cache dir management; `is_downloaded`; `repo_id` picks the CTranslate2 or MLX repo for the platform engine; `_ModelDownloadWorker` for HuggingFace downloads |
-| `overlay.py` | `OverlayWidget` | Frameless always-on-top click-through capsule. RECORDING draws a scrolling waveform from the recorder's live level and swaps the red dot for a countdown in the last 10 s; TRANSCRIBING shows a shimmer; DONE / ERROR show a glyph and label. Width morphs between states; the overlay fades in and out |
+| `overlay.py` | `OverlayWidget` | Frameless always-on-top pill, placed just above the text caret (`place_near`) or in the configured corner. RECORDING draws a still bell-shaped waveform from the recorder's live level next to the red dot, and swaps the dot for a countdown in the last 10 s. On macOS, hovering it (cursor polled on the 16 ms tick) shows cancel / elapsed time / finish with shortcut tooltips, and it takes clicks only while recording; Windows stays click-through. TRANSCRIBING / POLISHING name the current stage; DONE ("Copied") / PASTED / ERROR show a glyph and label. Width morphs between states; the overlay fades in and out |
 | `read_aloud.py` | `ReadAloud`, `_SpeechWorker` | macOS-only. An `NSEvent` global key-down monitor (main thread) toggles reading on `read_aloud_hotkey` and stops on Esc. Gets the selection from the Accessibility API (`kAXSelectedTextAttribute`), or posts Cmd+C, polls `NSPasteboard.changeCount` on a `QTimer` and restores the previous clipboard in the same tick it sees the copy, so a later write (a dictation) is never overwritten. A copy that lands up to 2 s after the 0.5 s timeout, or after Esc, is still undone. `_SpeechWorker` streams ElevenLabs PCM (voice Fernanda, `eleven_flash_v2_5`) into a `sounddevice.RawOutputStream`; without a key, or when the request fails before audio starts, it runs `say -v "Luciana (Enhanced)"`. Reads the key from `keyring` (service `spkup`, user `elevenlabs-api-key`) |
-| `clipboard.py` | `copy_to_clipboard` | `QApplication.clipboard().setText()` — Unicode-safe |
+| `clipboard.py` | `copy_to_clipboard`, `paste_clipboard` | `QApplication.clipboard().setText()` — Unicode-safe; `paste_clipboard` posts Cmd+V through pynput's `Controller` |
 | `app.py` | `App` | `QApplication` + `QSystemTrayIcon`; instantiates all components; wires all signals; owns tray click recording toggle, trigger suppression, and the single `_cancel_active_transcription` entry point that discards an in-progress transcription (used today by the hotkey/tray start-trigger routing during the transcribing state, and reserved for a future overlay cancel button) |
 | `settings_dialog.py` | `SettingsDialog` | Sidebar with pages of grouped rows: General (hotkey, microphone, playback mute, overlay position, updates), Transcription (model, device, compute type, idle unload), Vocabulary (vocabulary, replacements), AI Cleanup (LLM post-processing, OpenAI key written to `keyring`), and on macOS Read Aloud (shortcut, ElevenLabs key written to `keyring`); reinitializes components on save |
 | `transcription_history.py` | `TranscriptionHistory` | Session-scoped in-memory store of the last 5 completed transcriptions |
@@ -94,6 +94,9 @@ Hotkey held
   → HotkeyListener.recording_started
     → App-level trigger suppression check
     → if AppConfig.mute_playback_while_recording: play start cue, then PlaybackMuteController.mute_for_recording()
+    → Transcriber.warm_up()                 # plain thread: Whisper + VAD + local LLM
+    → frontmost_app() / focused_text_rect()  # macOS AX: where the text will go
+    → OverlayWidget.place_near(caret)        # corner when the app exposes no caret
     → AudioRecorder.start()
     → OverlayWidget.show_state(RECORDING)
     → App updates OverlayWidget with the remaining recording time until the safety cutoff
@@ -104,6 +107,15 @@ Hotkey released
     → AudioRecorder.stop()
     → PlaybackMuteController.restore()
     → OverlayWidget.show_state(TRANSCRIBING)
+
+Esc (macOS, Accessibility) or overlay ×
+  → HotkeyListener.cancel_requested / OverlayWidget.cancel_requested
+    → AudioRecorder.stop(discard=True)     # nothing is transcribed
+    → OverlayWidget.show_state(HIDDEN)
+
+Return (macOS, Accessibility) or overlay ✓
+  → HotkeyListener.finish_requested / OverlayWidget.finish_requested
+    → same path as "Hotkey released"
 
 Tray left-click
   → QSystemTrayIcon.activated(Trigger)
@@ -117,15 +129,19 @@ AudioRecorder.recording_finished(audio: np.ndarray)
   → Transcriber.transcribe(audio)
     → _TranscriptionWorker (QThread), with the current AppConfig:
       Whisper (+ vocabulary prompt)
-      → post_process() if post_processing_enabled and text is not empty (raw text on failure)
+      → post_process() if post_processing_enabled and the text has ≥ 15 words (raw text on failure)
+        → post_processing_started → OverlayWidget.show_state(POLISHING)
       → apply_replacements()
       → finished(text)
 
 Transcriber.transcription_finished(text: str)
   → copy_to_clipboard(text)
+  → if auto_paste (macOS, Accessibility): reactivate the target app if a click made spkup active,
+    wait up to 1 s for Ctrl / Shift / Option to be released, then paste_clipboard()
+    (PASTED; DONE when the keys stay held or the paste fails)
   → TranscriptionHistory.add(text)
   → TranscriptionHistoryWindow.set_entries(current list)
-  → OverlayWidget.show_state(DONE)         # auto-hides after 1.5 s
+  → OverlayWidget.show_state(PASTED or DONE)  # auto-hides
   → QSystemTrayIcon.showMessage(preview)
 
 Transcriber.post_processing_failed(reason: str)  # LLM call failed; raw text still follows
@@ -172,7 +188,8 @@ Startup update check
 | --- | --- | --- |
 | Qt main thread | `App`, `OverlayWidget` (polls `AudioRecorder.level()` on a 16 ms timer while visible), all signal slots | — |
 | PortAudio callback thread | `AudioRecorder._audio_callback`: appends chunks and writes the latest level float | Plain attribute writes only; the main thread reads them. No Qt calls |
-| pynput listener thread | `HotkeyListener._on_press` / `_on_release` | `QMetaObject.invokeMethod` with `QueuedConnection` → main thread |
+| pynput listener thread | `HotkeyListener._on_press` / `_on_release`, and `_intercept_dictation_keys` on macOS | `QMetaObject.invokeMethod` with `QueuedConnection` → main thread |
+| Warm-up thread (`threading.Thread`, daemon) | `transcriber.warm_up`: Whisper load (plus a 1 s dummy MLX pass), Silero VAD, a 1-token request to the local LLM | No signals; it only fills module caches. `_model_load_lock` serializes it with model loads and MLX inference in the worker |
 | `_TranscriptionWorker` (QThread) | Whisper inference, then the optional LLM HTTP call, `keyring` read and replacements | `pyqtSignal` → main thread |
 | `_SpeechWorker` (QThread) | ElevenLabs streaming request and PCM playback, or the `say` subprocess | `pyqtSignal` (`notice`) → main thread; stopped through a `threading.Event`, closing the HTTP response and terminating `say` |
 | `_ModelDownloadWorker` (QThread) | HuggingFace model download | `pyqtSignal` → main thread |
@@ -205,6 +222,7 @@ Startup update check
 | `post_processing_base_url` | `"http://localhost:11434/v1"` | OpenAI-compatible base URL; Settings switches it to `https://api.openai.com/v1` for OpenAI |
 | `post_processing_model` | `"gemma4:e4b"` | Model name sent to the server; OpenAI has no default |
 | `post_processing_instructions` | `""` | Free-form instructions appended to the system prompt |
+| `auto_paste` | `True` | macOS: paste the dictation into the focused app with Cmd+V. Needs Accessibility; without it the text is only copied. Ignored on Windows |
 | `post_processing_reasoning_effort` | `"none"` | Sent as `reasoning_effort` (`none`, `low`, `medium`, `high`). `""` sends nothing (model default). Settings defaults OpenAI to `""` because non-reasoning models reject the field |
 | `read_aloud_hotkey` | `"ctrl+shift+r"` | macOS only. Reads the selected text aloud; press again or Esc to stop. A change takes effect after a restart |
 
@@ -225,6 +243,9 @@ The OpenAI and ElevenLabs API keys are never stored in `config.json`. It lives i
 | 2026-05-20 | Confirm-before-apply startup updates | Use the existing GitHub Releases ZIP channel without silent downloads or silent installs |
 | 2026-11-24 | mlx-whisper on Apple Silicon, large-v3-turbo default there | Measured on an M5 Max: 0.27 s vs 14.1 s (faster-whisper CPU) for 25 s of PT+EN speech. MLX large-v3 translated the English parts into Portuguese; turbo kept both languages. Windows engine and default unchanged |
 | 2026-11-24 | One voice-reactive overlay replaces the 12 selectable animations | The meter shows real input loudness, which also confirms the mic works; one design is less code and fewer settings. Old `*_animation` config keys are ignored on load |
+| 2026-12-02 | Faster dictation stays local: warm the models when recording starts, skip the LLM under 15 words, paste with Cmd+V | Cold loads (Whisper import + load, Ollama model load) were most of the wait; loading while the user speaks hides them. Short phrases are already well punctuated by Whisper. A cloud streaming STT would gain a few hundred ms more at the cost of a dependency, a key and the no-cloud promise |
+| 2026-12-02 | Esc / Return during dictation go through a `darwin_intercept` hook on the existing pynput listener, not an `NSEvent` monitor | A global `NSEvent` monitor only observes, so Return would also reach the focused app (sending a chat message before the paste). The hook swallows them, needs Accessibility (an active event tap), and is installed only when that grant exists at startup, so the hotkey keeps working without it |
+| 2026-12-02 | MLX warm-up runs a 1 s dummy pass instead of only loading the model | MLX ties lazily built arrays to the creating thread's stream while that thread lives; the worker thread then fails with "There is no Stream(gpu, N) in current thread" |
 | 2026-11-26 | Order: Whisper with vocabulary → optional LLM → replacements, all in `_TranscriptionWorker` | No new thread or signal. Replacements run last so they are the final word. Any LLM failure keeps the raw text so a dictation is never lost |
 | 2026-12-02 | Read aloud: ElevenLabs Fernanda on `eleven_flash_v2_5`, streamed as PCM, with `say` (Luciana Enhanced) as fallback; shortcut through an `NSEvent` global monitor | Flash v2.5 has the lowest ElevenLabs latency (~75 ms model time) and accepts `language_code`, so pt-BR needs no accent prompt (v4 models reject `pt-BR`). A second pynput listener crashed the process when it started next to the dictation listener (both call the keyboard-layout API off the main thread); the `NSEvent` monitor runs on the main thread and adds no thread. No new dependency |
 | 2026-05-27 | Add macOS ARM64 support without migrating Windows baseline | Platform abstractions preserve Windows paths, artifacts, CUDA validation, and auto-update apply while adding CPU-oriented Apple Silicon runtime and packaging |

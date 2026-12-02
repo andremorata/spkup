@@ -15,6 +15,7 @@ from spkup.post_processing import (
     apply_replacements,
     build_system_prompt,
     post_process,
+    warm_up,
 )
 
 
@@ -269,3 +270,26 @@ def test_on_error_not_called_on_success(server_factory) -> None:
 
     assert post_process("raw", _config(server.base_url), reasons.append) == "ok"
     assert reasons == []
+
+
+def test_warm_up_asks_the_local_server_for_one_token(server_factory) -> None:
+    server = server_factory(body=_reply("h"))
+    config = AppConfig(post_processing_base_url=server.base_url, post_processing_model="gemma4:e4b")
+
+    warm_up(config)
+
+    (_headers, body), = server.requests
+    assert body["model"] == "gemma4:e4b"
+    assert body["max_tokens"] == 1
+
+
+def test_warm_up_sends_nothing_to_cloud_providers(server_factory) -> None:
+    server = server_factory(body=_reply("h"))
+    warm_up(AppConfig(post_processing_provider="openai", post_processing_base_url=server.base_url))
+
+    assert server.requests == []
+
+
+def test_warm_up_swallows_server_errors(server_factory) -> None:
+    server = server_factory(status=500)
+    warm_up(AppConfig(post_processing_base_url=server.base_url))  # must not raise

@@ -7,7 +7,12 @@ and the source `__version__`.
 ## [Unreleased]
 
 ### Added
+- macOS: the dictation is pasted where your cursor is (Settings → General → Paste into the focused app, on by default). Needs the Accessibility permission; without it the text is only copied.
+- New recording pill: it floats just above the text cursor (macOS), keeps the red dot, and shows a still waveform that swells with your voice instead of a fast scrolling graph. Hover it (macOS) for the elapsed time, a cancel button (Esc) and a finish button (↵ or your hotkey). It also shows the current stage: Transcribing, Polishing, Pasted or Copied.
 - macOS: read the selected text aloud in any app. Press `ctrl+shift+r` to start; press it again or Esc to stop. With an ElevenLabs API key (Settings → Read Aloud, kept in the system keychain) it reads with the Fernanda voice; without one, or offline, the system voice Luciana (Enhanced) reads it. Needs the Accessibility permission.
+
+### Changed
+- Faster dictation: Whisper and the local LLM now load while you speak, and dictations under 15 words skip the LLM. From release to text: 3.0 s → 0.2 s for a short phrase and 4.5 s → 1.7 s for 27 s of speech on a cold start (M5 Max, `medium`, Ollama `gemma4:e4b`).
 
 ## [0.3.0] — 2026-11
 

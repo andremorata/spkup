@@ -120,3 +120,75 @@ def test_quick_tap_enters_toggle_mode_and_second_combo_stops(monkeypatch, direct
     assert events == ["started", "stopped"]
     assert listener._is_active is False
     assert listener._toggle_mode is False
+
+
+class _FakeQuartz:
+    kCGEventKeyDown, kCGEventKeyUp, kCGEventFlagsChanged = 10, 11, 12
+    kCGKeyboardEventKeycode = 9
+    enabled: list = []
+
+    @staticmethod
+    def CGEventTapEnable(tap, on):  # noqa: N802
+        _FakeQuartz.enabled.append((tap, on))
+
+    @staticmethod
+    def CGEventGetIntegerValueField(event, _field):  # noqa: N802
+        return event
+
+
+def test_dictation_keys_are_swallowed_only_while_dictating(monkeypatch) -> None:
+    import sys
+
+    from unittest.mock import patch
+
+    monkeypatch.setitem(sys.modules, "Quartz", _FakeQuartz)
+    listener = HotkeyListener("ctrl+shift+space")
+    esc, ret, letter = 53, 36, 0
+    with patch("spkup.hotkey.QMetaObject.invokeMethod") as invoke:
+        assert listener._intercept_dictation_keys(10, esc) == esc  # not dictating
+        listener.dictating = True
+        assert listener._intercept_dictation_keys(10, esc) is None
+        assert listener._intercept_dictation_keys(11, ret) is None  # key-up swallowed too
+        assert listener._intercept_dictation_keys(10, ret) is None
+        assert listener._intercept_dictation_keys(10, letter) == letter
+        assert listener._intercept_dictation_keys(12, esc) == esc  # modifier change
+
+    assert [call.args[1] for call in invoke.call_args_list] == ["_emit_cancel", "_emit_finish"]
+
+
+def test_dictation_keys_need_macos(monkeypatch) -> None:
+    monkeypatch.setattr("spkup.hotkey.is_macos", lambda: False)
+    assert HotkeyListener("ctrl+space", capture_dictation_keys=True).captures_dictation_keys is False
+
+
+def test_end_dictation_forgets_a_toggle_ended_elsewhere() -> None:
+    listener = HotkeyListener("ctrl+space")
+    listener._is_active = True
+    listener._toggle_mode = True
+    listener.dictating = True
+
+    listener.end_dictation()
+
+    assert (listener._is_active, listener._toggle_mode, listener.dictating) == (False, False, False)
+
+
+def test_disabled_tap_is_switched_back_on_even_when_idle(monkeypatch) -> None:
+    import sys
+
+    monkeypatch.setitem(sys.modules, "Quartz", _FakeQuartz)
+    _FakeQuartz.enabled.clear()
+    listener = HotkeyListener("ctrl+shift+space")
+    fake = type("FakeListener", (), {"_create_event_tap": lambda self: "tap"})()
+    listener._keep_event_tap(fake)
+    assert fake._create_event_tap() == "tap"  # pynput creates it on its thread
+
+    for disabled in (0xFFFFFFFE, 0xFFFFFFFF):
+        assert listener._intercept_dictation_keys(disabled, "evt") == "evt"
+
+    assert _FakeQuartz.enabled == [("tap", True), ("tap", True)]
+
+
+def test_keep_event_tap_tolerates_a_pynput_without_the_hook() -> None:
+    listener = HotkeyListener("ctrl+shift+space")
+    listener._keep_event_tap(object())  # no _create_event_tap: nothing to wrap
+    assert listener._event_tap is None

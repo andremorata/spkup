@@ -70,6 +70,15 @@ Runtime errors surface to the user in two ways:
 
 The overlay transitions to `HIDDEN` on any error so it does not get stuck in TRANSCRIBING state.
 
+Dictation latency lines (INFO):
+
+- `Warm-up finished in N s`: models loaded while the user spoke. `Whisper warm-up failed` / `Post-processing warm-up failed` are WARNINGs; the real transcription still runs and reports its own errors.
+- `Post-processing skipped: N words`: the dictation was under 15 words, so the LLM was not called.
+- `Dictation delivered N s after recording stopped (pasted=True|False)`: end of speech to text in the clipboard (and pasted). Use it to check the 1 to 1.8 s target.
+- `Recording cancelled (source=esc|overlay)`: the recording was discarded.
+- WARNING `Modifier keys still held; skipping auto-paste, text stays copied`: Ctrl, Shift or Option stayed down for 1 s after the dictation, so Cmd+V was not sent. `Auto-paste failed; text stays copied` logs the exception when posting Cmd+V fails.
+- WARNING `macOS disabled the hotkey event tap (0x...); re-enabled`: the Esc / Return tap answered too late (or secure input turned it off) and was switched back on.
+
 ---
 
 ## 6. Troubleshooting

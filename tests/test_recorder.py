@@ -127,3 +127,17 @@ def test_level_tracks_callbacks_and_resets_on_stop():
 
         recorder.stop()
     assert recorder.level() == 0.0
+
+
+def test_stop_with_discard_drops_the_audio_without_emitting() -> None:
+    rec = AudioRecorder()
+    rec._stream = MagicMock()
+    rec._chunks = [np.ones(160, dtype=np.float32)]
+    emitted: list = []
+    rec.recording_finished.connect(emitted.append)
+
+    rec.stop(discard=True)
+
+    assert emitted == []
+    assert rec._chunks == []
+    assert rec._stream is None
