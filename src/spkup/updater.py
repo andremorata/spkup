@@ -198,7 +198,7 @@ def current_app_bundle(executable: Path | None = None) -> Path:
     bundle = exe.parents[2]
     if exe.parent.name != "MacOS" or bundle.suffix != ".app":
         raise UpdateApplyError(f"spkup is not running from an app bundle: {exe}")
-    if "/AppTranslocation/" in str(bundle):
+    if "AppTranslocation" in bundle.parts:
         raise UpdateApplyError(
             "macOS is running spkup from a temporary copy. Move spkup.app to "
             "Applications, open it from there, and try again."
