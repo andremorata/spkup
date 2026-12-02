@@ -22,11 +22,11 @@ import threading
 import time
 import urllib.request
 
-import keyring
 from PyQt6.QtCore import QObject, QThread, QTimer, pyqtSignal
 
 from spkup.accessibility import is_accessibility_trusted, request_accessibility_trust
 from spkup.hotkey import _MACOS_ANSI_VK, parse_hotkey
+from spkup.keychain import get_secret
 
 _log = logging.getLogger(__name__)
 
@@ -398,7 +398,7 @@ class ReadAloud(QObject):
 
     def _speak(self, text: str) -> None:
         try:
-            api_key = keyring.get_password(KEYRING_SERVICE, KEYRING_USERNAME)
+            api_key = get_secret(KEYRING_SERVICE, KEYRING_USERNAME)
         except Exception as exc:
             _log.warning("Could not read the ElevenLabs key from the keychain: %s", exc)
             api_key = None

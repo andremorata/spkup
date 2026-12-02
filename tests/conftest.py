@@ -33,3 +33,8 @@ def _no_real_keychain(monkeypatch):
     monkeypatch.setattr(keyring, "get_password", lambda *_args: None)
     monkeypatch.setattr(keyring, "set_password", lambda *_args: None)
     monkeypatch.setattr(keyring, "delete_password", lambda *_args: None)
+
+    import spkup.keychain
+
+    monkeypatch.setattr(spkup.keychain, "_cache", {})
+    monkeypatch.setattr(spkup.keychain, "_macos_item_exists", lambda *_args: False)

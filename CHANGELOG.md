@@ -12,6 +12,7 @@ and the source `__version__`.
 - macOS: updates install themselves after you confirm. spkup downloads the release ZIP, checks its size and SHA-256, swaps `spkup.app` where it is installed and restarts. If the new version does not start, the previous one comes back.
 
 ### Changed
+- Opening Settings no longer asks for the Keychain password. spkup only checks that a key exists, reads it the first time AI Cleanup (OpenAI) or Read Aloud (ElevenLabs) uses it, and keeps it in memory until it quits.
 - macOS release builds are signed with a stable self-signed identity when the repository has it, so Accessibility, Input Monitoring and Microphone grants survive updates. The first signed version asks for them once more.
 
 ## [0.4.1] — 2026-12-02

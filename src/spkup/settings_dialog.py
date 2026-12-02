@@ -3,7 +3,6 @@ from __future__ import annotations
 import dataclasses
 from typing import cast
 
-import keyring
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QFocusEvent, QKeyEvent, QPalette, QStandardItemModel
 from PyQt6.QtWidgets import (
@@ -35,6 +34,7 @@ from spkup.autostart import (
 )
 from spkup.config import AppConfig, save
 from spkup.hotkey import parse_hotkey
+from spkup.keychain import has_secret, set_secret
 from spkup.model_manager import (
     _ModelDownloadWorker,
     delete_model,
@@ -741,10 +741,8 @@ class SettingsDialog(QDialog):
         self._elevenlabs_key_edit = QLineEdit()
         self._elevenlabs_key_edit.setFixedWidth(240)
         self._elevenlabs_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
-        try:
-            stored = bool(keyring.get_password(KEYRING_SERVICE, ELEVENLABS_KEYRING_USERNAME))
-        except Exception:
-            stored = False
+        # Existence only: reading the value would ask for the Keychain password.
+        stored = has_secret(KEYRING_SERVICE, ELEVENLABS_KEYRING_USERNAME)
         self._elevenlabs_key_edit.setPlaceholderText(
             "Stored in the system keychain. Leave blank to keep it."
             if stored
@@ -948,10 +946,7 @@ class SettingsDialog(QDialog):
         self._llm_model_edit.setPlaceholderText("OpenAI model name" if openai else "")
         if not openai:
             return
-        try:
-            stored = bool(keyring.get_password(KEYRING_SERVICE, KEYRING_USERNAME))
-        except Exception:
-            stored = False
+        stored = has_secret(KEYRING_SERVICE, KEYRING_USERNAME)
         self._api_key_edit.setPlaceholderText(
             "Stored in the system keychain. Leave blank to keep it."
             if stored
@@ -996,7 +991,7 @@ class SettingsDialog(QDialog):
         api_key = self._api_key_edit.text().strip()
         if api_key and self._is_openai():
             try:
-                keyring.set_password(KEYRING_SERVICE, KEYRING_USERNAME, api_key)
+                set_secret(KEYRING_SERVICE, KEYRING_USERNAME, api_key)
             except Exception as exc:
                 QMessageBox.warning(self, "API key not saved", str(exc))
                 return
@@ -1005,18 +1000,12 @@ class SettingsDialog(QDialog):
         )
         if elevenlabs_key:
             try:
-                keyring.set_password(
-                    KEYRING_SERVICE, ELEVENLABS_KEYRING_USERNAME, elevenlabs_key
-                )
+                set_secret(KEYRING_SERVICE, ELEVENLABS_KEYRING_USERNAME, elevenlabs_key)
             except Exception as exc:
                 QMessageBox.warning(self, "ElevenLabs key not saved", str(exc))
                 return
         if self._post_processing_toggle.isChecked() and self._is_openai() and not api_key:
-            try:
-                stored = bool(keyring.get_password(KEYRING_SERVICE, KEYRING_USERNAME))
-            except Exception:
-                stored = False
-            if not stored:
+            if not has_secret(KEYRING_SERVICE, KEYRING_USERNAME):
                 QMessageBox.warning(
                     self,
                     "OpenAI API key missing",

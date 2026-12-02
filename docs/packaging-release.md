@@ -223,6 +223,8 @@ Current limitations:
 
 macOS ties Accessibility, Input Monitoring and Microphone grants to the app's designated requirement. PyInstaller signs ad hoc, which pins one build's `cdhash`, so every new build looks like a different app and the grants stop working. `scripts/sign-macos.sh` re-signs `spkup.app` with the stable self-signed identity "spkup Code Signing". The requirement then becomes `identifier "dev.andremorata.spkup" and certificate leaf = H"<cert>"`, which every build signed with the same certificate satisfies.
 
+Keychain items work the same way: an item's access list holds the requirement of the app that may read it without asking. With the stable identity, a new build is already on the list, so the Keychain stops asking for the login password after each update.
+
 `release.yml`, `nightly.yml` and `scripts/build-macos.sh` run the script. CI reads the identity from the `MACOS_SIGNING_P12_BASE64` and `MACOS_SIGNING_P12_PASSWORD` repository secrets. Local builds use the identity from your keychain. Without either, the script keeps the ad hoc signature and prints a warning.
 
 One-time setup, on a Mac, with Homebrew `openssl` (OpenSSL 3):

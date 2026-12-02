@@ -131,7 +131,7 @@ def _config(base_url: str, **overrides) -> AppConfig:
 def test_local_success_sends_openai_compatible_request_without_auth(server_factory) -> None:
     server = server_factory(body=_reply("  Tempobase works.  "))
 
-    with patch("spkup.post_processing.keyring") as kr:
+    with patch("spkup.keychain.keyring") as kr:
         result = post_process("temple base works", _config(server.base_url))
 
     assert result == "Tempobase works."
@@ -149,7 +149,7 @@ def test_local_success_sends_openai_compatible_request_without_auth(server_facto
 def test_openai_provider_sends_bearer_key_from_keyring(server_factory) -> None:
     server = server_factory(body=_reply("ok"))
 
-    with patch("spkup.post_processing.keyring") as kr:
+    with patch("spkup.keychain.keyring") as kr:
         kr.get_password.return_value = "sk-secret"
         result = post_process("raw", _config(server.base_url, post_processing_provider="openai"))
 
@@ -202,7 +202,7 @@ def test_timeout_falls_back_to_raw_text(server_factory, monkeypatch) -> None:
 def test_openai_without_key_falls_back_without_request(server_factory) -> None:
     server = server_factory(body=_reply("never"))
 
-    with patch("spkup.post_processing.keyring") as kr:
+    with patch("spkup.keychain.keyring") as kr:
         kr.get_password.return_value = None
         result = post_process("raw", _config(server.base_url, post_processing_provider="openai"))
 
@@ -211,7 +211,7 @@ def test_openai_without_key_falls_back_without_request(server_factory) -> None:
 
 
 def test_keyring_exception_falls_back_to_raw_text(caplog) -> None:
-    with patch("spkup.post_processing.keyring") as kr:
+    with patch("spkup.keychain.keyring") as kr:
         kr.get_password.side_effect = RuntimeError("keychain locked")
         with caplog.at_level("WARNING", logger="spkup.post_processing"):
             result = post_process(
@@ -225,7 +225,7 @@ def test_keyring_exception_falls_back_to_raw_text(caplog) -> None:
 def test_api_key_never_logged(server_factory, caplog) -> None:
     server = server_factory(status=401, body=b"bad key")
 
-    with patch("spkup.post_processing.keyring") as kr:
+    with patch("spkup.keychain.keyring") as kr:
         kr.get_password.return_value = "sk-secret"
         with caplog.at_level("DEBUG"):
             post_process("raw", _config(server.base_url, post_processing_provider="openai"))
