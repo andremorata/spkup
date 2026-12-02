@@ -1,0 +1,22 @@
+# Temporary: validates scripts/sign-macos.sh on the runner with the real secrets. Not for main.
+name: Sign check
+on:
+  push:
+    branches: [andremorata/ci-sign-check]
+permissions:
+  contents: read
+jobs:
+  sign:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build a throwaway bundle
+        run: |
+          mkdir -p T/spkup.app/Contents/MacOS
+          cp /usr/bin/true T/spkup.app/Contents/MacOS/spkup
+          /usr/libexec/PlistBuddy -c "Add :CFBundleIdentifier string dev.andremorata.spkup" -c "Add :CFBundleExecutable string spkup" T/spkup.app/Contents/Info.plist
+      - name: Sign with the stable spkup identity
+        env:
+          MACOS_SIGNING_P12_BASE64: ${{ secrets.MACOS_SIGNING_P12_BASE64 }}
+          MACOS_SIGNING_P12_PASSWORD: ${{ secrets.MACOS_SIGNING_P12_PASSWORD }}
+        run: scripts/sign-macos.sh T/spkup.app
