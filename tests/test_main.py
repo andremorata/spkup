@@ -55,15 +55,17 @@ def test_dll_search_dirs_include_bundle_dirs_in_frozen_mode(tmp_path: Path) -> N
 
 
 def test_frozen_macos_app_uses_certifi_ca_bundle(monkeypatch) -> None:
-    import certifi
+    from types import SimpleNamespace
 
+    certifi = SimpleNamespace(where=lambda: "/bundle/certifi/cacert.pem")
+    monkeypatch.setitem(__main__.sys.modules, "certifi", certifi)  # not installed on Windows CI
     monkeypatch.delenv("SSL_CERT_FILE", raising=False)
     monkeypatch.setattr(__main__, "is_frozen_build", lambda: True)
     monkeypatch.setattr(__main__.sys, "platform", "darwin")
 
     __main__._use_bundled_ca_certificates()
 
-    assert __main__.os.environ["SSL_CERT_FILE"] == certifi.where()
+    assert __main__.os.environ["SSL_CERT_FILE"] == "/bundle/certifi/cacert.pem"
 
 
 def test_ca_bundle_keeps_a_user_setting_and_skips_other_builds(monkeypatch) -> None:
