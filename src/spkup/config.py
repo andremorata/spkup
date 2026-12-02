@@ -34,6 +34,7 @@ class AppConfig:
     post_processing_instructions: str = ""
     # "" sends nothing (model default); gemma4 and other thinking models are ~5x faster with "none".
     post_processing_reasoning_effort: str = "none"
+    read_aloud_hotkey: str = "ctrl+shift+r"
 
 
 CONFIG_DIR = user_config_dir()

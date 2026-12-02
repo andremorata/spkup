@@ -197,3 +197,18 @@ def test_reasoning_effort_saved_and_defaulted_per_provider(dialog_factory) -> No
     dialog._on_save()
 
     assert saved[0].post_processing_reasoning_effort == "low"
+
+
+def test_elevenlabs_key_written_to_keyring_and_never_to_config(monkeypatch, dialog_factory) -> None:
+    monkeypatch.setattr("spkup.settings_dialog.is_macos", lambda *a, **k: True)
+    dialog, kr = dialog_factory(AppConfig())
+    saved: list[AppConfig] = []
+    dialog.settings_saved.connect(saved.append)
+
+    dialog._elevenlabs_key_edit.setText("el-new")
+    dialog._read_aloud_hotkey_edit.hotkey_changed.emit("ctrl+alt+r")
+    dialog._on_save()
+
+    kr.set_password.assert_called_once_with(KEYRING_SERVICE, "elevenlabs-api-key", "el-new")
+    assert saved[0].read_aloud_hotkey == "ctrl+alt+r"
+    assert "el-new" not in repr(saved[0])

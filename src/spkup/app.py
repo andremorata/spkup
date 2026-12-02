@@ -28,6 +28,7 @@ from spkup.model_manager import is_downloaded
 from spkup.overlay import OverlayState, OverlayWidget
 from spkup.platform_support import is_macos, supports_autostart, supports_playback_mute
 from spkup.playback_mute import PlaybackMuteController
+from spkup.read_aloud import ReadAloud
 from spkup.recorder import AudioRecorder
 from spkup.sound_cues import play_cue
 from spkup.transcription_history import TranscriptionHistory
@@ -152,6 +153,13 @@ class App(QObject):
         self._listener = HotkeyListener(self._config.hotkey)
         self._listener.recording_started.connect(self._on_hotkey_recording_started)
         self._listener.recording_stopped.connect(self._on_hotkey_recording_stopped)
+
+        # Read aloud (macOS): its own shortcut toggles reading the selection; Esc stops it.
+        self._read_aloud: ReadAloud | None = None
+        if is_macos():
+            self._read_aloud = ReadAloud(self._config.read_aloud_hotkey)
+            self._read_aloud.notice.connect(self._on_read_aloud_notice)
+            self._read_aloud.start()
 
         self._app.aboutToQuit.connect(self._cleanup)
 
@@ -854,6 +862,12 @@ class App(QObject):
                 5000,
             )
 
+    def _on_read_aloud_notice(self, message: str) -> None:
+        if QSystemTrayIcon.supportsMessages():
+            self._tray.showMessage(
+                "spkup", message, QSystemTrayIcon.MessageIcon.Information, 5000
+            )
+
     def _on_transcription_error(self, msg: str) -> None:
         self._stop_transcription_watchdog()
         self._transcribing_active = False
@@ -942,6 +956,9 @@ class App(QObject):
         listener = getattr(self, "_listener", None)
         if listener is not None:
             listener.stop()
+        read_aloud = getattr(self, "_read_aloud", None)
+        if read_aloud is not None:
+            read_aloud.shutdown()
 
     def run(self) -> int:
         return self._app.exec()

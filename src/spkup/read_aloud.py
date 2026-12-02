@@ -1,0 +1,382 @@
+"""Read the selected text aloud (macOS only).
+
+Selection: the Accessibility API first, which leaves the clipboard alone. When the
+focused app does not expose its selection (Chrome, Electron, terminals), spkup
+posts Cmd+C, reads the copy and restores the previous clipboard.
+
+Shortcut: an NSEvent global key-down monitor, not another pynput listener. It runs on
+the main thread, and a second pynput listener starting next to the dictation one
+crashes the process (both threads call the keyboard-layout API off the main thread).
+
+Voice: ElevenLabs "Fernanda" streamed as raw PCM into a sounddevice output
+stream, so playback starts with the first chunk. Without an API key, or when the
+request fails before any audio plays, the system voice reads it through `say`.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import subprocess
+import threading
+import time
+import urllib.request
+
+import keyring
+from PyQt6.QtCore import QObject, QThread, QTimer, pyqtSignal
+
+from spkup.accessibility import is_accessibility_trusted, request_accessibility_trust
+from spkup.hotkey import _MACOS_ANSI_VK, parse_hotkey
+
+_log = logging.getLogger(__name__)
+
+KEYRING_SERVICE = "spkup"
+KEYRING_USERNAME = "elevenlabs-api-key"
+ELEVENLABS_VOICE_ID = "KHmfNHtEjHhLK9eER20w"  # Fernanda, pt-BR
+# Flash v2.5: ~75 ms model latency and it accepts language_code, so no accent prompt is needed.
+ELEVENLABS_MODEL = "eleven_flash_v2_5"
+ELEVENLABS_URL = (
+    f"https://api.elevenlabs.io/v1/text-to-speech/{ELEVENLABS_VOICE_ID}/stream"
+    "?output_format=pcm_24000"
+)
+SAMPLE_RATE = 24000
+REQUEST_TIMEOUT_SECONDS = 10
+SYSTEM_VOICE = "Luciana (Enhanced)"
+
+COPY_POLL_MS = 20
+MODIFIER_RELEASE_TIMEOUT_S = 1.0
+COPY_TIMEOUT_S = 0.5
+_VK_ANSI_C = 8
+_VK_ESCAPE = 53
+_SPECIAL_VK = {
+    "space": 49, "enter": 36, "tab": 48, "backspace": 51, "escape": _VK_ESCAPE, "esc": _VK_ESCAPE,
+    "f1": 122, "f2": 120, "f3": 99, "f4": 118, "f5": 96, "f6": 97,
+    "f7": 98, "f8": 100, "f9": 101, "f10": 109, "f11": 103, "f12": 111,
+}
+# NSEventModifierFlag Shift, Control, Option, Command.
+_FLAG = {"shift": 1 << 17, "ctrl": 1 << 18, "alt": 1 << 19, "cmd": 1 << 20}
+_MODIFIER_MASK = sum(_FLAG.values())
+NO_SELECTION_MESSAGE = "Select some text first, then press the read-aloud shortcut."
+
+
+def selected_text_via_accessibility() -> str:
+    """Selected text of the focused UI element, or "" when the app does not expose it."""
+    try:
+        from ApplicationServices import (
+            AXUIElementCopyAttributeValue,
+            AXUIElementCreateSystemWide,
+            AXUIElementSetMessagingTimeout,
+            kAXErrorSuccess,
+            kAXFocusedUIElementAttribute,
+            kAXSelectedTextAttribute,
+        )
+
+        system = AXUIElementCreateSystemWide()
+        # A hung app would otherwise block the main thread for the 6 s AX default.
+        AXUIElementSetMessagingTimeout(system, 0.5)
+        err, focused = AXUIElementCopyAttributeValue(system, kAXFocusedUIElementAttribute, None)
+        if err != kAXErrorSuccess or focused is None:
+            return ""
+        AXUIElementSetMessagingTimeout(focused, 0.5)
+        err, text = AXUIElementCopyAttributeValue(focused, kAXSelectedTextAttribute, None)
+        if err != kAXErrorSuccess or not text:
+            return ""
+        return str(text).strip()
+    except Exception:
+        _log.exception("Accessibility selection lookup failed")
+        return ""
+
+
+def parse_key_combo(hotkey: str) -> tuple[int, int] | None:
+    """(macOS key code, NSEvent modifier flags) for a hotkey string, or None if unmappable."""
+    modifiers, trigger = parse_hotkey(hotkey)
+    key_code = _MACOS_ANSI_VK.get(trigger, _SPECIAL_VK.get(trigger))
+    if key_code is None:
+        return None
+    return key_code, sum(_FLAG[modifier] for modifier in modifiers)
+
+
+def _modifiers_held() -> bool:
+    from Quartz import (
+        CGEventSourceFlagsState,
+        kCGEventFlagMaskAlternate,
+        kCGEventFlagMaskCommand,
+        kCGEventFlagMaskControl,
+        kCGEventFlagMaskShift,
+        kCGEventSourceStateCombinedSessionState,
+    )
+
+    mask = (
+        kCGEventFlagMaskAlternate
+        | kCGEventFlagMaskCommand
+        | kCGEventFlagMaskControl
+        | kCGEventFlagMaskShift
+    )
+    return bool(CGEventSourceFlagsState(kCGEventSourceStateCombinedSessionState) & mask)
+
+
+def _post_copy() -> None:
+    from Quartz import (
+        CGEventCreateKeyboardEvent,
+        CGEventPost,
+        CGEventSetFlags,
+        CGEventSourceCreate,
+        kCGEventFlagMaskCommand,
+        kCGEventSourceStatePrivate,
+        kCGHIDEventTap,
+    )
+
+    # A private source keeps other keyboards' modifier state out of the posted flags.
+    source = CGEventSourceCreate(kCGEventSourceStatePrivate)
+    for key_down in (True, False):
+        event = CGEventCreateKeyboardEvent(source, _VK_ANSI_C, key_down)
+        CGEventSetFlags(event, kCGEventFlagMaskCommand)
+        CGEventPost(kCGHIDEventTap, event)
+
+
+def _snapshot_pasteboard(pasteboard) -> list[dict]:
+    return [
+        {kind: item.dataForType_(kind) for kind in item.types()}
+        for item in (pasteboard.pasteboardItems() or [])
+    ]
+
+
+def _restore_pasteboard(pasteboard, snapshot: list[dict]) -> None:
+    from AppKit import NSPasteboardItem
+
+    pasteboard.clearContents()
+    items = []
+    for kinds in snapshot:
+        item = NSPasteboardItem.alloc().init()
+        for kind, data in kinds.items():
+            if data is not None:
+                item.setData_forType_(data, kind)
+        items.append(item)
+    if items:
+        pasteboard.writeObjects_(items)
+
+
+class _SpeechWorker(QThread):
+    notice = pyqtSignal(str)
+
+    def __init__(self, text: str, api_key: str | None, started_at: float) -> None:
+        super().__init__()
+        self._text = text
+        self._api_key = api_key
+        self._started_at = started_at
+        self._stopped = threading.Event()
+        self._process: subprocess.Popen | None = None
+        self._response = None
+
+    def stop(self) -> None:
+        self._stopped.set()
+        process = self._process
+        if process is not None and process.poll() is None:
+            process.terminate()
+        response = self._response
+        if response is not None:
+            try:
+                response.close()  # unblocks a pending read
+            except Exception:
+                pass
+
+    def run(self) -> None:
+        if self._api_key:
+            try:
+                self._speak_elevenlabs()
+                return
+            except Exception as exc:
+                if self._stopped.is_set():
+                    return
+                _log.warning("ElevenLabs read-aloud failed, using the system voice: %s", exc)
+                self.notice.emit(f"ElevenLabs failed ({exc}). Reading with the system voice.")
+        if not self._stopped.is_set():
+            self._speak_system()
+
+    def _speak_elevenlabs(self) -> None:
+        import sounddevice as sd
+
+        request = urllib.request.Request(
+            ELEVENLABS_URL,
+            data=json.dumps(
+                {"text": self._text, "model_id": ELEVENLABS_MODEL, "language_code": "pt"}
+            ).encode("utf-8"),
+            headers={"xi-api-key": self._api_key or "", "Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
+            self._response = response
+            first = response.read1(8192)
+            if not first:
+                raise ValueError("empty audio stream")
+            with sd.RawOutputStream(samplerate=SAMPLE_RATE, channels=1, dtype="int16") as out:
+                _log.info(
+                    "Read aloud: first ElevenLabs audio after %.2f s (model=%s, %d chars)",
+                    time.monotonic() - self._started_at,
+                    ELEVENLABS_MODEL,
+                    len(self._text),
+                )
+                pending = b""
+                chunk = first
+                # A failure from here on must not fall back: the user already hears Fernanda.
+                try:
+                    while chunk and not self._stopped.is_set():
+                        pending += chunk
+                        whole = len(pending) - len(pending) % 2  # int16 frames only
+                        if whole:
+                            out.write(pending[:whole])
+                        pending = pending[whole:]
+                        chunk = response.read1(8192)
+                except Exception as exc:
+                    if not self._stopped.is_set():
+                        _log.warning("ElevenLabs stream interrupted: %s", exc)
+                if self._stopped.is_set():
+                    out.abort()
+
+    def _speak_system(self) -> None:
+        for voice_args in (["-v", SYSTEM_VOICE], []):
+            process = subprocess.Popen(["say", *voice_args], stdin=subprocess.PIPE)
+            self._process = process
+            if self._stopped.is_set():
+                process.terminate()
+            _log.info(
+                "Read aloud: system voice started after %.2f s (%d chars)",
+                time.monotonic() - self._started_at,
+                len(self._text),
+            )
+            process.communicate(self._text.encode("utf-8"))
+            if process.returncode == 0 or self._stopped.is_set():
+                return
+            # Luciana (Enhanced) is a separate download; fall back to the default voice.
+            _log.warning("say -v %r failed (exit %s)", SYSTEM_VOICE, process.returncode)
+
+
+class ReadAloud(QObject):
+    """Toggle reading the current selection aloud. Lives on the Qt main thread."""
+
+    notice = pyqtSignal(str)
+
+    def __init__(self, hotkey: str) -> None:
+        super().__init__()
+        self._hotkey = parse_key_combo(hotkey)
+        if self._hotkey is None:
+            _log.warning("Read-aloud shortcut %r has no macOS key code; disabled", hotkey)
+        self._monitor = None
+        self._worker: _SpeechWorker | None = None
+        self._copy_timer = QTimer(self)
+        self._copy_timer.setInterval(COPY_POLL_MS)
+        self._copy_timer.timeout.connect(self._poll_copy)
+        self._pasteboard = None
+        self._snapshot: list[dict] = []
+        self._change_count = 0
+        self._copy_posted = False
+        self._deadline = 0.0
+        self._started_at = 0.0
+
+    def start(self) -> None:
+        if self._hotkey is None:
+            return
+        from AppKit import NSEvent, NSEventMaskKeyDown
+
+        # Global monitors see other apps' keys only, and only once Accessibility is granted.
+        if not is_accessibility_trusted():
+            request_accessibility_trust()
+            self.notice.emit(
+                "Allow spkup in Accessibility settings, then restart it, to read selected text aloud."
+            )
+        self._monitor = NSEvent.addGlobalMonitorForEventsMatchingMask_handler_(
+            NSEventMaskKeyDown, self._on_key_down
+        )
+
+    def shutdown(self) -> None:
+        self.stop()
+        if self._monitor is not None:
+            from AppKit import NSEvent
+
+            NSEvent.removeMonitor_(self._monitor)
+            self._monitor = None
+        if self._worker is not None:
+            self._worker.wait(2000)
+
+    def _on_key_down(self, event) -> None:
+        try:
+            self.handle_key(event.keyCode(), event.modifierFlags(), event.isARepeat())
+        except Exception:
+            _log.exception("Read-aloud key handler failed")
+
+    def handle_key(self, key_code: int, flags: int, is_repeat: bool = False) -> None:
+        if is_repeat:
+            return
+        combo = (key_code, flags & _MODIFIER_MASK)
+        if combo == self._hotkey:
+            self.toggle()
+        elif combo == (_VK_ESCAPE, 0):
+            self.stop()
+
+    def is_active(self) -> bool:
+        return self._copy_timer.isActive() or (
+            self._worker is not None and self._worker.isRunning()
+        )
+
+    def toggle(self) -> None:
+        if self.is_active():
+            self.stop()
+            return
+        self._started_at = time.monotonic()
+        text = selected_text_via_accessibility()
+        if text:
+            self._speak(text)
+            return
+        from AppKit import NSPasteboard
+
+        self._pasteboard = NSPasteboard.generalPasteboard()
+        self._snapshot = _snapshot_pasteboard(self._pasteboard)
+        self._change_count = self._pasteboard.changeCount()
+        self._copy_posted = False
+        self._deadline = time.monotonic() + MODIFIER_RELEASE_TIMEOUT_S
+        self._copy_timer.start()
+        self._poll_copy()
+
+    def stop(self) -> None:
+        if self._copy_timer.isActive():
+            self._finish_copy()
+        if self._worker is not None:
+            self._worker.stop()
+
+    def _poll_copy(self) -> None:
+        now = time.monotonic()
+        if not self._copy_posted:
+            # Cmd+C posted while the shortcut's modifiers are down would arrive as Ctrl+Shift+Cmd+C.
+            if _modifiers_held() and now < self._deadline:
+                return
+            _post_copy()
+            self._copy_posted = True
+            self._deadline = now + COPY_TIMEOUT_S
+            return
+        if self._pasteboard.changeCount() != self._change_count:
+            from AppKit import NSPasteboardTypeString
+
+            text = (self._pasteboard.stringForType_(NSPasteboardTypeString) or "").strip()
+            if text:
+                self._finish_copy()
+                self._speak(text)
+                return
+        if now >= self._deadline:
+            self._finish_copy()
+            self.notice.emit(NO_SELECTION_MESSAGE)
+
+    def _finish_copy(self) -> None:
+        self._copy_timer.stop()
+        if self._pasteboard is not None and self._pasteboard.changeCount() != self._change_count:
+            _restore_pasteboard(self._pasteboard, self._snapshot)
+        self._pasteboard = None
+        self._snapshot = []
+
+    def _speak(self, text: str) -> None:
+        try:
+            api_key = keyring.get_password(KEYRING_SERVICE, KEYRING_USERNAME)
+        except Exception as exc:
+            _log.warning("Could not read the ElevenLabs key from the keychain: %s", exc)
+            api_key = None
+        self._worker = _SpeechWorker(text, api_key, self._started_at)
+        self._worker.notice.connect(self.notice)
+        self._worker.start()

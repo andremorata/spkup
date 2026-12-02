@@ -81,6 +81,17 @@ Open **Settings → Vocabulary** for the vocabulary and replacements, and **Sett
 
 ---
 
+## Read selected text aloud (macOS)
+
+Select text in any app and press `ctrl+shift+r`. Press it again, or Esc, to stop. Change the shortcut in **Settings → Read Aloud**; a new shortcut takes effect after a restart.
+
+- spkup reads the selection through the Accessibility API. Apps that do not expose it (Chrome, Electron apps, terminals) get a simulated Cmd+C, and spkup puts your previous clipboard back. Clipboard managers may still record that copy.
+- With an ElevenLabs API key, the Fernanda voice reads it, streamed so it starts before the whole audio arrives. **The selected text leaves your machine.** The key lives in the macOS Keychain, never in `config.json` or the logs.
+- Without a key, or offline, the system voice Luciana (Enhanced) reads it. Download it in System Settings → Accessibility → Spoken Content → System voice → Manage Voices; without it, the default voice reads.
+- Needs the Accessibility permission (System Settings → Privacy & Security → Accessibility).
+
+---
+
 ## Release Versioning
 
 The project uses one release version contract:
