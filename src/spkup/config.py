@@ -36,6 +36,7 @@ class AppConfig:
     post_processing_reasoning_effort: str = "none"
     # macOS: paste the dictation into the focused app (needs Accessibility).
     auto_paste: bool = True
+    read_aloud_hotkey: str = "ctrl+shift+r"
 
 
 CONFIG_DIR = user_config_dir()
