@@ -17,8 +17,11 @@ def dialog_factory(monkeypatch):
     monkeypatch.setattr("spkup.settings_dialog.list_input_devices", lambda: [])
     monkeypatch.setattr("spkup.settings_dialog.is_downloaded", lambda model: False)
     monkeypatch.setattr("spkup.settings_dialog.save", lambda config: None)
-    with patch("spkup.settings_dialog.keyring") as kr:
-        kr.get_password.return_value = None
+    stored: set[str] = set()
+    monkeypatch.setattr("spkup.keychain.is_macos", lambda: True)
+    monkeypatch.setattr("spkup.keychain._macos_item_exists", lambda _s, user: user in stored)
+    with patch("spkup.keychain.keyring") as kr:
+        kr.stored = stored
         yield lambda config: (SettingsDialog(config), kr)
 
 
@@ -88,20 +91,30 @@ def test_api_key_written_to_keyring_and_never_to_config(dialog_factory) -> None:
 
 def test_blank_api_key_keeps_stored_key(dialog_factory) -> None:
     dialog, kr = dialog_factory(AppConfig(post_processing_provider="openai"))
-    kr.get_password.return_value = "sk-old"
+    kr.stored.add(KEYRING_USERNAME)
+    dialog._post_processing_toggle.setChecked(True)
+    dialog._llm_model_edit.setText("gpt-4.1-mini")
+    saved: list[AppConfig] = []
+    dialog.settings_saved.connect(saved.append)
 
     dialog._on_save()
 
     kr.set_password.assert_not_called()
+    kr.get_password.assert_not_called()
+    assert saved and saved[0].post_processing_enabled is True
 
 
 def test_keyring_read_failure_does_not_break_dialog(monkeypatch) -> None:
     monkeypatch.setattr("spkup.settings_dialog._detect_cuda", lambda: False)
     monkeypatch.setattr("spkup.settings_dialog.list_input_devices", lambda: [])
     monkeypatch.setattr("spkup.settings_dialog.is_downloaded", lambda model: False)
-    with patch("spkup.settings_dialog.keyring") as kr:
-        kr.get_password.side_effect = RuntimeError("no backend")
-        dialog = SettingsDialog(AppConfig(post_processing_provider="openai"))
+    monkeypatch.setattr("spkup.keychain.is_macos", lambda: True)
+
+    def broken(*_args):
+        raise RuntimeError("no backend")
+
+    monkeypatch.setattr("spkup.keychain._macos_item_exists", broken)
+    dialog = SettingsDialog(AppConfig(post_processing_provider="openai"))
 
     assert dialog._api_key_edit.placeholderText()
     dialog.reject()
@@ -230,3 +243,18 @@ def test_read_aloud_shortcut_equal_to_dictation_shortcut_blocks_save(
     dialog._on_save()
 
     assert saved == [] and warnings == ["Shortcut already in use"]
+
+
+def test_opening_settings_never_reads_a_secret(monkeypatch, dialog_factory) -> None:
+    monkeypatch.setattr("spkup.settings_dialog.is_macos", lambda *a, **k: True)
+    dialog, kr = dialog_factory(AppConfig(post_processing_provider="openai"))
+    kr.stored.update({KEYRING_USERNAME, "elevenlabs-api-key"})
+    dialog.reject()
+
+    dialog, kr = dialog_factory(AppConfig(post_processing_provider="openai"))
+
+    assert "Stored in the system keychain" in dialog._api_key_edit.placeholderText()
+    assert "Stored in the system keychain" in dialog._elevenlabs_key_edit.placeholderText()
+    dialog._on_save()
+    kr.get_password.assert_not_called()
+    kr.set_password.assert_not_called()

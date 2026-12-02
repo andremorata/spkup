@@ -16,6 +16,7 @@ from spkup.platform_support import artifact_name, current_platform_tag
 _log = logging.getLogger(__name__)
 
 RELEASES_API_URL = "https://api.github.com/repos/andremorata/spkup/releases"
+RELEASES_PAGE_URL = "https://github.com/andremorata/spkup/releases"
 _SEMVER_TAG_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
 _PLATFORM_ASSET_RE = re.compile(
     r"^spkup-(\d+\.\d+\.\d+)-(windows-x64|macos-arm64)\.zip$"
@@ -27,6 +28,8 @@ class ReleaseAsset:
     name: str
     browser_download_url: str
     size: int | None = None
+    # GitHub computes this digest on upload and returns it as "sha256:<hex>".
+    sha256: str | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -94,10 +97,12 @@ def _select_platform_asset(
         ):
             continue
 
+        digest = str(raw_asset.get("digest") or "")
         asset = ReleaseAsset(
             name=name,
             browser_download_url=url,
             size=raw_asset.get("size") if isinstance(raw_asset.get("size"), int) else None,
+            sha256=digest.removeprefix("sha256:").lower() if digest.startswith("sha256:") else None,
         )
         if name == expected_name:
             return asset

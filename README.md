@@ -43,7 +43,7 @@ python3 -m venv .venv
 pip install -e ".[dev,build]"
 ```
 
-macOS requires Microphone permission for recording and **Input Monitoring** permission for global hotkey capture. On first launch spkup detects a missing Input Monitoring grant, shows the native macOS prompt (which also adds spkup to the Input Monitoring list), and adds a "Grant Input Monitoring permission…" entry to the menu-bar menu that opens the right settings pane. Grant it under **System Settings → Privacy & Security → Privacy → Input Monitoring**, then restart spkup for the hotkey to start firing. Until then you can still record by left-clicking the menu-bar icon. When running from source (`python -m spkup`), macOS checks the grant of the terminal app that launched it, not Python. The first macOS package is unsigned and non-notarized, so Gatekeeper may require manual approval — and because the grant is keyed to the app's signature, an unsigned build can lose the permission across updates.
+macOS requires Microphone permission for recording and **Input Monitoring** permission for global hotkey capture. On first launch spkup detects a missing Input Monitoring grant, shows the native macOS prompt (which also adds spkup to the Input Monitoring list), and adds a "Grant Input Monitoring permission…" entry to the menu-bar menu that opens the right settings pane. Grant it under **System Settings → Privacy & Security → Privacy → Input Monitoring**, then restart spkup for the hotkey to start firing. Until then you can still record by left-clicking the menu-bar icon. When running from source (`python -m spkup`), macOS checks the grant of the terminal app that launched it, not Python. The macOS package is not notarized, so Gatekeeper may require manual approval on the first install. The grants are keyed to the app's signature: an ad hoc signed build loses them on every update, and a build signed with the stable "spkup Code Signing" identity keeps them (see `docs/packaging-release.md` §7).
 
 Run:
 
@@ -107,7 +107,7 @@ The project uses one release version contract:
 
 The repository also has tagged-release automation, but the versioning contract above remains the single source of truth for release preparation.
 
-Packaged builds check GitHub Releases on startup by default. Windows builds can download and apply matching Windows ZIP updates after confirmation. macOS builds detect matching macOS ARM64 releases but do not auto-apply them until a signed/notarized update strategy exists; users update manually from the release asset.
+Packaged builds check GitHub Releases on startup by default; Settings → About shows the result and has **Check now** and **Update**. After you confirm, Windows and macOS builds download the matching ZIP, check its size and SHA-256, install it and restart. On macOS spkup swaps `spkup.app` in the folder it runs from, so that folder must be writable, and it puts the previous version back if the new one does not start.
 
 ---
 

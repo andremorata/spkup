@@ -46,6 +46,8 @@ def _stub_app(config: AppConfig) -> App:
     app._config = config
     app._update_check_worker = None
     app._update_download_worker = None
+    app._update_status = (None, "Not checked yet")
+    app._settings_dialog = None
     app._tray = MagicMock()
     return app  # type: ignore[return-value]
 
@@ -90,9 +92,38 @@ def test_start_update_check_starts_worker_when_enabled(monkeypatch) -> None:
 def test_update_available_in_source_run_does_not_download(monkeypatch) -> None:
     app = _stub_app(AppConfig())
     app._download_and_apply_update = MagicMock()
-    monkeypatch.setattr("spkup.app.is_frozen_windows_build", lambda: False)
+    monkeypatch.setattr("spkup.app.can_auto_apply_update", lambda: False)
     monkeypatch.setattr("spkup.app.QSystemTrayIcon.supportsMessages", lambda: False)
 
     app._on_update_available(_update())
 
     app._download_and_apply_update.assert_not_called()
+
+
+def test_update_available_asks_before_installing_in_packaged_app(monkeypatch) -> None:
+    app = _stub_app(AppConfig())
+    app._confirm_and_install_update = MagicMock()
+    monkeypatch.setattr("spkup.app.can_auto_apply_update", lambda: True)
+    monkeypatch.setattr("spkup.app.QSystemTrayIcon.supportsMessages", lambda: True)
+    monkeypatch.setattr("spkup.app.is_macos", lambda: True)
+
+    app._on_update_available(_update())
+
+    app._tray.showMessage.assert_called_once()
+    app._confirm_and_install_update.assert_called_once()
+
+
+def test_update_available_with_settings_open_only_updates_about_page(monkeypatch) -> None:
+    app = _stub_app(AppConfig())
+    app._settings_dialog = MagicMock()
+    app._confirm_and_install_update = MagicMock()
+    monkeypatch.setattr("spkup.app.can_auto_apply_update", lambda: True)
+    update = _update()
+
+    app._on_update_available(update)
+
+    app._settings_dialog.show_update_status.assert_called_once_with(
+        update, "spkup 0.2.4 is available"
+    )
+    app._confirm_and_install_update.assert_not_called()
+    assert app._update_status == (update, "spkup 0.2.4 is available")

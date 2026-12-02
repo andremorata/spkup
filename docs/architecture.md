@@ -70,7 +70,7 @@ flowchart TD
 | `read_aloud.py` | `ReadAloud`, `_SpeechWorker` | macOS-only. An `NSEvent` global key-down monitor (main thread) toggles reading on `read_aloud_hotkey` and stops on Esc. Gets the selection from the Accessibility API (`kAXSelectedTextAttribute`), or posts Cmd+C, polls `NSPasteboard.changeCount` on a `QTimer` and restores the previous clipboard in the same tick it sees the copy, so a later write (a dictation) is never overwritten. A copy that lands up to 2 s after the 0.5 s timeout, or after Esc, is still undone. `_SpeechWorker` streams ElevenLabs PCM (voice Fernanda, `eleven_flash_v2_5`) into a `sounddevice.RawOutputStream`; without a key, or when the request fails before audio starts, it runs `say -v "Luciana (Enhanced)"`. Reads the key from `keyring` (service `spkup`, user `elevenlabs-api-key`) |
 | `clipboard.py` | `copy_to_clipboard`, `paste_clipboard` | `QApplication.clipboard().setText()` — Unicode-safe; `paste_clipboard` posts Cmd+V through pynput's `Controller` |
 | `app.py` | `App` | `QApplication` + `QSystemTrayIcon`; instantiates all components; wires all signals; owns tray click recording toggle, trigger suppression, and the single `_cancel_active_transcription` entry point that discards an in-progress transcription (used today by the hotkey/tray start-trigger routing during the transcribing state, and reserved for a future overlay cancel button) |
-| `settings_dialog.py` | `SettingsDialog` | Sidebar with pages of grouped rows: General (hotkey, microphone, playback mute, overlay position, start on login, updates), Transcription (model, device, compute type, idle unload), Vocabulary (vocabulary, replacements), AI Cleanup (LLM post-processing, OpenAI key written to `keyring`), and on macOS Read Aloud (shortcut, ElevenLabs key written to `keyring`); reinitializes components on save |
+| `settings_dialog.py` | `SettingsDialog` | Sidebar with pages of grouped rows: General (hotkey, microphone, playback mute, overlay position, start on login, updates), Transcription (model, device, compute type, idle unload), Vocabulary (vocabulary, replacements), AI Cleanup (LLM post-processing, OpenAI key written to `keyring`), on macOS Read Aloud (shortcut, ElevenLabs key written to `keyring`), and About (versions, release notes link, Check now / Update, which it asks `App` for through signals); reinitializes components on save |
 | `transcription_history.py` | `TranscriptionHistory` | Session-scoped in-memory store of the last 5 completed transcriptions |
 | `transcription_history.py` | `TranscriptionHistoryEntry` | Immutable history item with stable session-local id and text |
 | `transcription_history_window.py` | `TranscriptionHistoryWindow` | Non-modal recent-history window; previews entries and emits copy/delete requests |
@@ -79,7 +79,8 @@ flowchart TD
 | `accessibility.py` | functions | macOS-only Input Monitoring and Accessibility trust detection, native grant prompt, and System Settings deep links; treats other platforms as already trusted and no-ops |
 | `autostart.py` | functions | Start on login: HKCU Run key on Windows, `SMAppService.mainAppService` on macOS (packaged `.app` only). State is read from the system, never stored in `AppConfig`; the tray item rereads it each time the menu opens |
 | `update_checker.py` | `UpdateCheckWorker`, `select_available_update` | Non-blocking GitHub Releases lookup; semantic version comparison; platform ZIP asset selection |
-| `updater.py` | `UpdateDownloadWorker`, `launch_staged_update` | Downloads confirmed release ZIPs; automatic apply remains restricted to frozen Windows builds |
+| `keychain.py` | `has_secret`, `get_secret`, `set_secret` | API keys in the OS keychain through `keyring`. `has_secret` checks existence without reading the value (macOS attribute-only query, which never asks for the Keychain password); `get_secret` reads a key once per process, when a feature first uses it |
+| `updater.py` | `UpdateDownloadWorker`, `launch_staged_update` | Downloads confirmed release ZIPs and checks size and SHA-256; stages them (macOS: extracts and verifies the new `spkup.app` next to the installed one); launches the helper that swaps and restarts. Frozen builds only |
 | `sound_cues.py` | `play_cue` | Plays the bundled `resources/sounds/*.wav` cues asynchronously via NSSound (macOS) or winsound (Windows); never opens a PortAudio stream. `scripts/make_sounds.py` regenerates the WAVs |
 | `logging_setup.py` | `configure_logging` | Rotating file handler + stderr handler |
 | `packaging_validation.py` | functions / CLI | Validates frozen PyInstaller bundles contain the CUDA/cuDNN DLLs required for GPU transcription before release upload |
@@ -173,11 +174,16 @@ Startup update check
   → if AppConfig.check_updates_on_startup
     → UpdateCheckWorker queries GitHub Releases on a QThread
     → if newer eligible release with matching platform ZIP exists
-      → Windows frozen build asks the user before download/apply
-      → UpdateDownloadWorker downloads the ZIP to platform update staging
-      → Windows updater validates the archive and launches a helper PowerShell process
-      → App quits; helper extracts the new bundle and starts updated spkup.exe
-      → macOS detects the matching asset but leaves update apply manual
+      → App stores it for Settings → About (Check now runs the same worker)
+      → macOS shows a Notification Center notice
+      → frozen build asks the user before download/apply (Update on About asks too)
+      → UpdateDownloadWorker downloads the ZIP to platform update staging, checks size and SHA-256
+      → Windows: validates the archive; launches a helper PowerShell process
+        → App quits; helper extracts the new bundle and starts updated spkup.exe
+      → macOS: extracts into `.spkup-update-X.Y.Z/` beside the installed app; checks bundle id,
+        version, `codesign --verify`, and the installed app's certificate requirement when it has one
+        → App quits; helper bash process swaps old and new app atomically (renamex_np RENAME_SWAP),
+          opens it, and swaps back if the new version writes no start marker within 45 s
 ```
 
 ---
@@ -195,7 +201,7 @@ Startup update check
 | `_ModelDownloadWorker` (QThread) | HuggingFace model download | `pyqtSignal` → main thread |
 | `UpdateCheckWorker` (QThread) | GitHub Releases metadata request | `pyqtSignal` → main thread |
 | `UpdateDownloadWorker` (QThread) | Confirmed release ZIP download | `pyqtSignal` → main thread |
-| updater helper process | Wait for frozen Windows app exit, extract release ZIP, start updated exe | Separate PowerShell process |
+| updater helper process | Wait for the frozen app to exit; Windows extracts the ZIP and starts the new exe, macOS swaps `spkup.app` and rolls back if it does not start | Separate PowerShell (Windows) or bash (macOS) process |
 
 **Rule:** No `QWidget` or `QApplication` method is ever called from a non-Qt thread.
 
@@ -214,7 +220,7 @@ Startup update check
 | `overlay_position` | `"bottom-center"` | `"bottom-center"`, `"bottom-right"`, `"bottom-left"`, `"top-center"`, `"top-right"`, `"top-left"` |
 | `max_recording_seconds` | `120` | Safety cutoff for `AudioRecorder`; also drives the live recording countdown shown in the overlay |
 | `mute_playback_while_recording` | `False` | Windows-only; hidden/disabled on macOS |
-| `check_updates_on_startup` | `True` | When enabled, startup checks GitHub Releases for a newer platform ZIP; Windows can auto-apply after confirmation, macOS is manual-update only |
+| `check_updates_on_startup` | `True` | When enabled, startup checks GitHub Releases for a newer platform ZIP; frozen builds can install it after confirmation. Settings → About can always check on demand |
 | `vocabulary` | `[]` | Terms joined into Whisper's `initial_prompt` (both engines) and `hotwords` (faster-whisper), capped at 300 characters on whole terms so the 448-token window keeps room for the text. Empty → `None`, same as before. Also listed in the LLM prompt |
 | `replacements` | `{}` | `from → to` rules, case-insensitive, whole words; applied last |
 | `post_processing_enabled` | `False` | Runs the LLM step after transcription |
@@ -226,7 +232,7 @@ Startup update check
 | `post_processing_reasoning_effort` | `"none"` | Sent as `reasoning_effort` (`none`, `low`, `medium`, `high`). `""` sends nothing (model default). Settings defaults OpenAI to `""` because non-reasoning models reject the field |
 | `read_aloud_hotkey` | `"ctrl+shift+r"` | macOS only. Reads the selected text aloud; press again or Esc to stop. A change takes effect after a restart |
 
-The OpenAI and ElevenLabs API keys are never stored in `config.json`. It lives in the OS keychain (macOS Keychain, Windows Credential Manager) through `keyring`.
+The OpenAI and ElevenLabs API keys are never stored in `config.json`. They live in the OS keychain (macOS Keychain, Windows Credential Manager) through `keychain.py`. Opening Settings only checks whether each key exists; the value is read the first time AI Cleanup with OpenAI or Read Aloud with ElevenLabs runs, then kept in memory until spkup quits. A key is written only when the user types a new one.
 
 ---
 
@@ -248,6 +254,8 @@ The OpenAI and ElevenLabs API keys are never stored in `config.json`. It lives i
 | 2026-12-02 | MLX warm-up runs a 1 s dummy pass instead of only loading the model | MLX ties lazily built arrays to the creating thread's stream while that thread lives; the worker thread then fails with "There is no Stream(gpu, N) in current thread" |
 | 2026-11-26 | Order: Whisper with vocabulary → optional LLM → replacements, all in `_TranscriptionWorker` | No new thread or signal. Replacements run last so they are the final word. Any LLM failure keeps the raw text so a dictation is never lost |
 | 2026-12-02 | Read aloud: ElevenLabs Fernanda on `eleven_flash_v2_5`, streamed as PCM, with `say` (Luciana Enhanced) as fallback; shortcut through an `NSEvent` global monitor | Flash v2.5 has the lowest ElevenLabs latency (~75 ms model time) and accepts `language_code`, so pt-BR needs no accent prompt (v4 models reject `pt-BR`). A second pynput listener crashed the process when it started next to the dictation listener (both call the keyboard-layout API off the main thread); the `NSEvent` monitor runs on the main thread and adds no thread. No new dependency |
+| 2026-12-02 | Settings checks keychain items by attributes only; values are read once, on first use | macOS asks for the login password when an app outside an item's access list reads its data, and each ad hoc build is outside it. Opening Settings read both keys, so it prompted twice. Attribute queries never prompt. The stable signing identity keeps later builds on the access list (tested: same-identity build reads with prompts disabled, ad hoc build gets `errSecAuthFailed`) |
+| 2026-12-02 | macOS self-update swaps `spkup.app` in place and verifies with the GitHub asset digest; release builds sign with a stable self-signed identity | TCC stores the designated requirement. Ad hoc builds pin a per-build `cdhash`, so every update dropped the Accessibility and Input Monitoring grants. A self-signed certificate pins `identifier + certificate leaf`, which every build signed with it satisfies; a paid Developer ID is not needed for that. The updater refuses a new build that does not satisfy a certificate-based requirement of the installed app. GitHub's per-asset `digest` gives a SHA-256 without a separate checksum file |
 | 2026-12-02 | macOS start on login through `SMAppService.mainAppService`, loaded with pyobjc-core (`objc.loadBundle`), not a LaunchAgent | Tested with an ad-hoc signed, non-notarized PyInstaller bundle: register returns success, status becomes Enabled and Background Task Management lists it as enabled. It shows in System Settings → Login Items, where the user can turn it off, and the status call reports that. No new dependency. A source run is not an app bundle, so the control is disabled there |
 | 2026-05-27 | Add macOS ARM64 support without migrating Windows baseline | Platform abstractions preserve Windows paths, artifacts, CUDA validation, and auto-update apply while adding CPU-oriented Apple Silicon runtime and packaging |
 

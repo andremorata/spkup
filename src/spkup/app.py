@@ -46,8 +46,9 @@ from spkup.update_checker import UpdateCheckWorker, UpdateInfo
 from spkup.updater import (
     UpdateApplyError,
     UpdateDownloadWorker,
-    is_frozen_windows_build,
+    can_auto_apply_update,
     launch_staged_update,
+    mark_update_started,
 )
 
 _log = logging.getLogger(__name__)
@@ -151,6 +152,8 @@ class App(QObject):
         )
         self._update_check_worker: UpdateCheckWorker | None = None
         self._update_download_worker: UpdateDownloadWorker | None = None
+        self._update_status: tuple[UpdateInfo | None, str] = (None, "Not checked yet")
+        self._settings_dialog = None
 
         # Recorder → transcription pipeline
         # Duration capture runs first so _on_transcription_finished can judge
@@ -262,22 +265,30 @@ class App(QObject):
             QTimer.singleShot(300, self._notify_input_monitoring_needed)
 
         QTimer.singleShot(1500, self._start_update_check_if_enabled)
+        # Late enough to miss a crash right after launch, as in the 0.4.0 startup abort.
+        QTimer.singleShot(5000, mark_update_started)
 
     # ---------- Settings -----------------------------------------------------
 
     def _on_settings(self) -> None:
-        from spkup.settings_dialog import SettingsDialog
-
-        dlg = SettingsDialog(self._config)
-        dlg.settings_saved.connect(self._on_settings_saved)
-        dlg.exec()
+        self._exec_settings_dialog(first_run=False)
 
     def _show_first_run_settings(self) -> None:
+        self._exec_settings_dialog(first_run=True)
+
+    def _exec_settings_dialog(self, first_run: bool) -> None:
         from spkup.settings_dialog import SettingsDialog
 
-        dlg = SettingsDialog(self._config, first_run=True)
+        dlg = SettingsDialog(self._config, first_run=first_run)
         dlg.settings_saved.connect(self._on_settings_saved)
-        dlg.exec()
+        dlg.check_updates_requested.connect(self._check_for_updates)
+        dlg.install_update_requested.connect(self._confirm_and_install_update)
+        dlg.show_update_status(*self._update_status)
+        self._settings_dialog = dlg
+        try:
+            dlg.exec()
+        finally:
+            self._settings_dialog = None
 
     def _on_settings_saved(self, new_config: AppConfig) -> None:
         old = self._config
@@ -393,7 +404,9 @@ class App(QObject):
         if not self._config.check_updates_on_startup:
             _log.info("Startup update check disabled in settings")
             return
+        self._check_for_updates()
 
+    def _check_for_updates(self) -> None:
         worker = self._update_check_worker
         if worker is not None and worker.isRunning():
             return
@@ -409,11 +422,18 @@ class App(QObject):
     def _on_update_check_finished(self) -> None:
         self._update_check_worker = None
 
+    def _set_update_status(self, update: UpdateInfo | None, text: str) -> None:
+        self._update_status = (update, text)
+        if self._settings_dialog is not None:
+            self._settings_dialog.show_update_status(update, text)
+
     def _on_update_check_no_update(self) -> None:
         _log.info("No application update available")
+        self._set_update_status(None, "Up to date")
 
     def _on_update_check_error(self, msg: str) -> None:
         _log.warning("Update check unavailable: %s", msg)
+        self._set_update_status(self._update_status[0], "Could not check for updates")
 
     def _on_update_available(self, update: UpdateInfo) -> None:
         _log.info(
@@ -422,26 +442,30 @@ class App(QObject):
             update.prerelease,
         )
 
-        if not is_frozen_windows_build():
-            if QSystemTrayIcon.supportsMessages():
-                self._tray.showMessage(
-                    "spkup update available",
-                    (
-                        f"Version {update.version} is available as "
-                        f"{update.asset.name}. Download it from GitHub Releases."
-                    ),
-                    QSystemTrayIcon.MessageIcon.Information,
-                    6000,
-                )
-            return
+        self._set_update_status(update, f"spkup {update.version} is available")
+        if self._settings_dialog is not None:
+            return  # The About page shows it; its Update button asks to install.
 
+        can_apply = can_auto_apply_update()
+        if (is_macos() or not can_apply) and QSystemTrayIcon.supportsMessages():
+            hint = "" if can_apply else " Download it from GitHub Releases."
+            self._tray.showMessage(
+                "spkup update available",
+                f"spkup {update.version} is available.{hint}",
+                QSystemTrayIcon.MessageIcon.Information,
+                6000,
+            )
+        if can_apply:
+            self._confirm_and_install_update(update)
+
+    def _confirm_and_install_update(self, update: UpdateInfo) -> None:
         release_kind = "nightly pre-release" if update.prerelease else "release"
         reply = QMessageBox.question(
             None,
             "spkup update available",
             (
                 f"spkup {update.version} is available as a {release_kind}.\n\n"
-                "Download and apply it now? spkup will close and restart after "
+                "Download and install it now? spkup will close and restart after "
                 "the update is staged."
             ),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
@@ -457,6 +481,7 @@ class App(QObject):
         if self._update_download_worker is not None and self._update_download_worker.isRunning():
             return
 
+        self._set_update_status(update, f"Downloading spkup {update.version}…")
         if QSystemTrayIcon.supportsMessages():
             self._tray.showMessage(
                 "spkup update",
@@ -478,21 +503,26 @@ class App(QObject):
 
     def _on_update_download_error(self, msg: str) -> None:
         _log.error("Update download failed: %s", msg)
+        self._set_update_status(self._update_status[0], "Update failed")
         QMessageBox.critical(None, "spkup update failed", msg)
 
-    def _on_update_download_finished(self, update: UpdateInfo, zip_path) -> None:
-        try:
-            launch_staged_update(update, zip_path)
-        except UpdateApplyError as exc:
-            _log.error("Update apply failed: %s", exc)
-            QMessageBox.critical(None, "spkup update failed", str(exc))
-            return
-
+    def _on_update_download_finished(self, update: UpdateInfo, staged_path) -> None:
+        # Ask first: the helper starts waiting for spkup to quit as soon as it launches.
         QMessageBox.information(
             None,
             "spkup update",
             "The update is ready. spkup will close and restart automatically.",
         )
+        try:
+            launch_staged_update(update, staged_path)
+        except UpdateApplyError as exc:
+            _log.error("Update apply failed: %s", exc)
+            self._set_update_status(update, "Update failed")
+            QMessageBox.critical(None, "spkup update failed", str(exc))
+            return
+
+        if self._settings_dialog is not None:
+            self._settings_dialog.reject()
         QApplication.quit()
 
     # ---------- Microphone submenu -------------------------------------------

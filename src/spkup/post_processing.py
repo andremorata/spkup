@@ -8,9 +8,8 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable
 
-import keyring
-
 from spkup.config import AppConfig
+from spkup.keychain import get_secret
 
 _log = logging.getLogger(__name__)
 
@@ -98,7 +97,7 @@ def post_process(
     try:
         headers = {"Content-Type": "application/json"}
         if provider == "openai":
-            api_key = keyring.get_password(KEYRING_SERVICE, KEYRING_USERNAME)
+            api_key = get_secret(KEYRING_SERVICE, KEYRING_USERNAME)
             if not api_key:
                 raise ValueError("no OpenAI API key stored")
             headers["Authorization"] = f"Bearer {api_key}"

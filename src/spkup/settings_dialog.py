@@ -3,7 +3,6 @@ from __future__ import annotations
 import dataclasses
 from typing import cast
 
-import keyring
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QFocusEvent, QKeyEvent, QPalette, QStandardItemModel
 from PyQt6.QtWidgets import (
@@ -35,6 +34,7 @@ from spkup.autostart import (
 )
 from spkup.config import AppConfig, save
 from spkup.hotkey import parse_hotkey
+from spkup.keychain import has_secret, set_secret
 from spkup.model_manager import (
     _ModelDownloadWorker,
     delete_model,
@@ -45,6 +45,8 @@ from spkup.platform_support import is_macos, supports_playback_mute, uses_mlx_en
 from spkup.post_processing import KEYRING_SERVICE, KEYRING_USERNAME, OPENAI_BASE_URL
 from spkup.read_aloud import KEYRING_USERNAME as ELEVENLABS_KEYRING_USERNAME
 from spkup.transcriber import VOCABULARY_PROMPT_MAX_CHARS
+from spkup.update_checker import RELEASES_PAGE_URL, UpdateInfo
+from spkup.updater import can_auto_apply_update
 
 
 def _detect_cuda() -> bool:
@@ -320,6 +322,8 @@ class SettingsDialog(QDialog):
     """Settings window: a sidebar of sections, each a page of grouped rows."""
 
     settings_saved = pyqtSignal(object)  # AppConfig
+    check_updates_requested = pyqtSignal()
+    install_update_requested = pyqtSignal(object)  # UpdateInfo
 
     def __init__(self, config: AppConfig, first_run: bool = False, parent=None) -> None:
         super().__init__(parent)
@@ -343,6 +347,7 @@ class SettingsDialog(QDialog):
         ]
         if is_macos():
             pages.append(("Read Aloud", self._build_read_aloud_page(config)))
+        pages.append(("About", self._build_about_page()))
 
         self._sidebar = QListWidget()
         self._sidebar.setObjectName("sidebar")
@@ -736,10 +741,8 @@ class SettingsDialog(QDialog):
         self._elevenlabs_key_edit = QLineEdit()
         self._elevenlabs_key_edit.setFixedWidth(240)
         self._elevenlabs_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
-        try:
-            stored = bool(keyring.get_password(KEYRING_SERVICE, ELEVENLABS_KEYRING_USERNAME))
-        except Exception:
-            stored = False
+        # Existence only: reading the value would ask for the Keychain password.
+        stored = has_secret(KEYRING_SERVICE, ELEVENLABS_KEYRING_USERNAME)
         self._elevenlabs_key_edit.setPlaceholderText(
             "Stored in the system keychain. Leave blank to keep it."
             if stored
@@ -758,7 +761,58 @@ class SettingsDialog(QDialog):
             _section("Voice"), voice,
         )
 
+    def _build_about_page(self) -> QScrollArea:
+        from spkup import __version__
+
+        self._available_update: UpdateInfo | None = None
+        self._update_status_label = QLabel()
+        self._release_notes_label = QLabel()
+        self._release_notes_label.setOpenExternalLinks(True)
+        self._check_updates_btn = QPushButton("Check now")
+        self._check_updates_btn.clicked.connect(self._on_check_updates)
+        self._install_update_btn = QPushButton("Update")
+        self._install_update_btn.clicked.connect(
+            lambda: self.install_update_requested.emit(self._available_update)
+        )
+        buttons = QWidget()
+        buttons_layout = QHBoxLayout(buttons)
+        buttons_layout.setContentsMargins(0, 0, 0, 0)
+        buttons_layout.addWidget(self._check_updates_btn)
+        buttons_layout.addWidget(self._install_update_btn)
+
+        about = _Card()
+        about.row("Current version", QLabel(__version__))
+        about.row("Available version", self._update_status_label)
+        about.row("Release notes", self._release_notes_label)
+        about.row(
+            "Software update",
+            buttons,
+            "spkup asks before installing, then restarts on the new version."
+            if can_auto_apply_update()
+            else "Install updates from the release page. Automatic install needs the packaged app.",
+        )
+        self.show_update_status(None, "Not checked yet")
+        return _page("About", about)
+
+    def show_update_status(self, update: UpdateInfo | None, text: str) -> None:
+        """Show the latest update check result on the About page."""
+        from spkup import __version__
+
+        self._available_update = update
+        self._update_status_label.setText(text)
+        version = update.version if update else __version__
+        url = (update.html_url if update else "") or f"{RELEASES_PAGE_URL}/tag/v{version}"
+        self._release_notes_label.setText(f'<a href="{url}">spkup {version}</a>')
+        self._check_updates_btn.setEnabled(True)
+        self._install_update_btn.setEnabled(update is not None and can_auto_apply_update())
+
     # ---------- Slots --------------------------------------------------------
+
+    def _on_check_updates(self) -> None:
+        self._update_status_label.setText("Checking…")
+        self._check_updates_btn.setEnabled(False)
+        self.check_updates_requested.emit()
+
 
     def _update_cleanup_enabled(self, enabled: bool) -> None:
         for card in self._cleanup_details:
@@ -892,10 +946,7 @@ class SettingsDialog(QDialog):
         self._llm_model_edit.setPlaceholderText("OpenAI model name" if openai else "")
         if not openai:
             return
-        try:
-            stored = bool(keyring.get_password(KEYRING_SERVICE, KEYRING_USERNAME))
-        except Exception:
-            stored = False
+        stored = has_secret(KEYRING_SERVICE, KEYRING_USERNAME)
         self._api_key_edit.setPlaceholderText(
             "Stored in the system keychain. Leave blank to keep it."
             if stored
@@ -940,7 +991,7 @@ class SettingsDialog(QDialog):
         api_key = self._api_key_edit.text().strip()
         if api_key and self._is_openai():
             try:
-                keyring.set_password(KEYRING_SERVICE, KEYRING_USERNAME, api_key)
+                set_secret(KEYRING_SERVICE, KEYRING_USERNAME, api_key)
             except Exception as exc:
                 QMessageBox.warning(self, "API key not saved", str(exc))
                 return
@@ -949,18 +1000,12 @@ class SettingsDialog(QDialog):
         )
         if elevenlabs_key:
             try:
-                keyring.set_password(
-                    KEYRING_SERVICE, ELEVENLABS_KEYRING_USERNAME, elevenlabs_key
-                )
+                set_secret(KEYRING_SERVICE, ELEVENLABS_KEYRING_USERNAME, elevenlabs_key)
             except Exception as exc:
                 QMessageBox.warning(self, "ElevenLabs key not saved", str(exc))
                 return
         if self._post_processing_toggle.isChecked() and self._is_openai() and not api_key:
-            try:
-                stored = bool(keyring.get_password(KEYRING_SERVICE, KEYRING_USERNAME))
-            except Exception:
-                stored = False
-            if not stored:
+            if not has_secret(KEYRING_SERVICE, KEYRING_USERNAME):
                 QMessageBox.warning(
                     self,
                     "OpenAI API key missing",

@@ -32,12 +32,15 @@ file dist/spkup.app/Contents/MacOS/spkup | grep -q arm64 || {
   echo "error: dist/spkup.app is not an arm64 build" >&2
   exit 1
 }
+scripts/sign-macos.sh dist/spkup.app
 
-if pgrep -xq spkup; then
+# Only the copy being replaced must quit; a spkup running from elsewhere keeps running.
+target_running() { ps -axo comm= | grep -Fxq "$app/Contents/MacOS/spkup"; }
+if target_running; then
   echo "==> Quitting the running spkup"
-  osascript -e 'quit app "spkup"' >/dev/null 2>&1 || true
-  for _ in $(seq 1 20); do pgrep -xq spkup || break; sleep 0.25; done
-  if pgrep -xq spkup; then
+  osascript -e "quit app \"$app\"" >/dev/null 2>&1 || true
+  for _ in $(seq 1 20); do target_running || break; sleep 0.25; done
+  if target_running; then
     echo "error: spkup is still running; quit it from the menu bar and run again" >&2
     exit 1
   fi
@@ -54,7 +57,7 @@ cat <<MSG
 spkup $version installed at $app
 Open it with:  open "$app"
 
-Each local build gets a new ad-hoc code signature, so macOS may treat it as a new
-app. If the hotkey stops working, toggle spkup off and on under System Settings
--> Privacy & Security -> Input Monitoring.
+Without the "spkup Code Signing" identity in your keychain, each local build gets a
+new ad hoc signature, so macOS treats it as a new app. If the hotkey stops working,
+toggle spkup off and on under System Settings -> Privacy & Security -> Input Monitoring.
 MSG
