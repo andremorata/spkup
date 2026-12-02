@@ -120,3 +120,48 @@ def test_quick_tap_enters_toggle_mode_and_second_combo_stops(monkeypatch, direct
     assert events == ["started", "stopped"]
     assert listener._is_active is False
     assert listener._toggle_mode is False
+
+
+class _FakeQuartz:
+    kCGEventKeyDown, kCGEventKeyUp, kCGEventFlagsChanged = 10, 11, 12
+    kCGKeyboardEventKeycode = 9
+
+    @staticmethod
+    def CGEventGetIntegerValueField(event, _field):  # noqa: N802
+        return event
+
+
+def test_dictation_keys_are_swallowed_only_while_dictating(monkeypatch) -> None:
+    import sys
+
+    from unittest.mock import patch
+
+    monkeypatch.setitem(sys.modules, "Quartz", _FakeQuartz)
+    listener = HotkeyListener("ctrl+shift+space")
+    esc, ret, letter = 53, 36, 0
+    with patch("spkup.hotkey.QMetaObject.invokeMethod") as invoke:
+        assert listener._intercept_dictation_keys(10, esc) == esc  # not dictating
+        listener.dictating = True
+        assert listener._intercept_dictation_keys(10, esc) is None
+        assert listener._intercept_dictation_keys(11, ret) is None  # key-up swallowed too
+        assert listener._intercept_dictation_keys(10, ret) is None
+        assert listener._intercept_dictation_keys(10, letter) == letter
+        assert listener._intercept_dictation_keys(12, esc) == esc  # modifier change
+
+    assert [call.args[1] for call in invoke.call_args_list] == ["_emit_cancel", "_emit_finish"]
+
+
+def test_dictation_keys_need_macos(monkeypatch) -> None:
+    monkeypatch.setattr("spkup.hotkey.is_macos", lambda: False)
+    assert HotkeyListener("ctrl+space", capture_dictation_keys=True).captures_dictation_keys is False
+
+
+def test_end_dictation_forgets_a_toggle_ended_elsewhere() -> None:
+    listener = HotkeyListener("ctrl+space")
+    listener._is_active = True
+    listener._toggle_mode = True
+    listener.dictating = True
+
+    listener.end_dictation()
+
+    assert (listener._is_active, listener._toggle_mode, listener.dictating) == (False, False, False)

@@ -61,6 +61,30 @@ def _describe(exc: Exception) -> str:
     return str(exc)
 
 
+def warm_up(config: AppConfig) -> None:
+    """Make a local server load the model now, so the real call skips the cold start.
+
+    Cloud providers are always warm, so nothing is sent to them.
+    """
+    if config.post_processing_provider != "local":
+        return
+    body = {
+        "model": config.post_processing_model,
+        "messages": [{"role": "user", "content": "hi"}],
+        "max_tokens": 1,
+    }
+    request = urllib.request.Request(
+        config.post_processing_base_url.rstrip("/") + "/chat/completions",
+        data=json.dumps(body).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
+            response.read()
+    except Exception as exc:  # the real call reports failures to the user
+        _log.warning("Post-processing warm-up failed: %s", _describe(exc))
+
+
 def post_process(
     text: str, config: AppConfig, on_error: Callable[[str], None] | None = None
 ) -> str:

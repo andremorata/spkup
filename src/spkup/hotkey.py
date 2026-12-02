@@ -25,6 +25,9 @@ _MACOS_ANSI_VK: dict[str, int] = {
     "1": 18, "2": 19, "3": 20, "4": 21, "6": 22, "5": 23, "9": 25, "7": 26,
     "8": 28, "0": 29,
 }
+# macOS virtual key codes of the keys that cancel / finish a dictation.
+_MACOS_ESC_VK, _MACOS_RETURN_VK = 53, 36
+
 MODIFIER_ALIASES = {
     "ctrl": "ctrl",
     "ctrl_l": "ctrl",
@@ -70,10 +73,17 @@ def parse_hotkey(hotkey_str: str) -> tuple[set[str], str]:
 class HotkeyListener(QObject):
     recording_started = pyqtSignal()
     recording_stopped = pyqtSignal()
+    cancel_requested = pyqtSignal()
+    finish_requested = pyqtSignal()
     _TAP_THRESHOLD = 0.3
 
-    def __init__(self, hotkey_str: str):
+    def __init__(self, hotkey_str: str, *, capture_dictation_keys: bool = False):
         super().__init__()
+        # Esc / Return cancel / finish while `dictating`, and are swallowed so they do not
+        # also reach the focused app. Swallowing needs an active event tap, which macOS
+        # only grants with Accessibility, so callers pass whether it is granted.
+        self.captures_dictation_keys = capture_dictation_keys and is_macos()
+        self.dictating = False
         modifiers, trigger = parse_hotkey(hotkey_str)
         self._modifiers = modifiers
         self._trigger = trigger
@@ -96,9 +106,13 @@ class HotkeyListener(QObject):
             self._is_active = False
             self._toggle_mode = False
             self._press_time = 0.0
+            options = {}
+            if self.captures_dictation_keys:
+                options["darwin_intercept"] = self._intercept_dictation_keys
             self._listener = keyboard.Listener(
                 on_press=self._on_press,
                 on_release=self._on_release,
+                **options,
             )
             self._listener.start()
 
@@ -113,6 +127,13 @@ class HotkeyListener(QObject):
 
         if listener is not None:
             listener.stop()
+
+    def end_dictation(self) -> None:
+        """Stop capturing Esc / Return and forget a toggle that another trigger ended."""
+        self.dictating = False
+        with self._state_lock:
+            self._is_active = False
+            self._toggle_mode = False
 
     def _on_press(self, key: keyboard.Key | keyboard.KeyCode | None) -> None:
         key_name = self._normalize_key(key)
@@ -171,6 +192,35 @@ class HotkeyListener(QObject):
                 "_emit_stopped",
                 Qt.ConnectionType.QueuedConnection,
             )
+
+    def _intercept_dictation_keys(self, event_type, event):
+        """pynput darwin_intercept hook; runs on the event-tap thread."""
+        if not self.dictating:
+            return event
+        from Quartz import (
+            CGEventGetIntegerValueField,
+            kCGEventKeyDown,
+            kCGEventKeyUp,
+            kCGKeyboardEventKeycode,
+        )
+
+        if event_type not in (kCGEventKeyDown, kCGEventKeyUp):
+            return event
+        code = CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode)
+        slot = {_MACOS_ESC_VK: "_emit_cancel", _MACOS_RETURN_VK: "_emit_finish"}.get(code)
+        if slot is None:
+            return event
+        if event_type == kCGEventKeyDown:
+            QMetaObject.invokeMethod(self, slot, Qt.ConnectionType.QueuedConnection)
+        return None
+
+    @pyqtSlot()
+    def _emit_cancel(self) -> None:
+        self.cancel_requested.emit()
+
+    @pyqtSlot()
+    def _emit_finish(self) -> None:
+        self.finish_requested.emit()
 
     @pyqtSlot()
     def _emit_started(self) -> None:

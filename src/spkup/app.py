@@ -11,21 +11,24 @@ from PyQt6.QtGui import QAction, QActionGroup, QColor, QCursor, QIcon, QPainter,
 from PyQt6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
 
 from spkup.accessibility import (
+    focused_text_rect,
+    frontmost_app,
     is_accessibility_trusted,
     is_input_monitoring_trusted,
     open_accessibility_settings,
     open_input_monitoring_settings,
+    reactivate_if_needed,
     request_accessibility_trust,
     request_input_monitoring_trust,
 )
 from spkup.audio_devices import describe as describe_device
 from spkup.audio_devices import list_input_devices, resolve_device, spec_from_device
 from spkup.autostart import disable_autostart, enable_autostart, is_autostart_enabled
-from spkup.clipboard import copy_to_clipboard
+from spkup.clipboard import copy_to_clipboard, paste_clipboard
 from spkup.config import AppConfig, CONFIG_PATH, load, save
 from spkup.hotkey import HotkeyListener
 from spkup.model_manager import is_downloaded
-from spkup.overlay import OverlayState, OverlayWidget
+from spkup.overlay import OverlayState, OverlayWidget, format_hotkey
 from spkup.platform_support import is_macos, supports_autostart, supports_playback_mute
 from spkup.playback_mute import PlaybackMuteController
 from spkup.recorder import AudioRecorder
@@ -103,6 +106,8 @@ class App(QObject):
         self._transcribing_active = False
         self._start_trigger_suppression_until = 0.0
         self._recording_deadline_monotonic: float | None = None
+        self._paste_target = None  # app that had focus when recording started
+        self._recording_stopped_at = 0.0
 
         # Core components
         self._recorder = AudioRecorder(
@@ -115,6 +120,8 @@ class App(QObject):
             self._config.overlay_position,
             level_source=self._recorder.level,
         )
+        self._overlay.cancel_requested.connect(lambda: self._cancel_recording("overlay"))
+        self._overlay.finish_requested.connect(lambda: self._request_recording_stop("overlay"))
         self._playback_mute = PlaybackMuteController()
         self._session_ready.connect(self._begin_recording_session)
         self._recording_countdown_timer = QTimer()
@@ -147,11 +154,21 @@ class App(QObject):
         self._transcriber.transcription_finished.connect(self._on_transcription_finished)
         self._transcriber.transcription_error.connect(self._on_transcription_error)
         self._transcriber.post_processing_failed.connect(self._on_post_processing_failed)
+        self._transcriber.post_processing_started.connect(self._on_post_processing_started)
 
         # Hotkey listener (started only after a model is confirmed ready)
-        self._listener = HotkeyListener(self._config.hotkey)
+        self._listener = HotkeyListener(
+            self._config.hotkey, capture_dictation_keys=is_accessibility_trusted()
+        )
         self._listener.recording_started.connect(self._on_hotkey_recording_started)
         self._listener.recording_stopped.connect(self._on_hotkey_recording_stopped)
+        self._listener.cancel_requested.connect(lambda: self._cancel_recording("esc"))
+        self._listener.finish_requested.connect(lambda: self._request_recording_stop("enter"))
+        hotkey_hint = format_hotkey(self._config.hotkey)
+        if self._listener.captures_dictation_keys:
+            self._overlay.set_shortcut_hints(["Esc"], ["↵", hotkey_hint])
+        else:
+            self._overlay.set_shortcut_hints([], [hotkey_hint])
 
         self._app.aboutToQuit.connect(self._cleanup)
 
@@ -302,6 +319,9 @@ class App(QObject):
             old_transcriber.post_processing_failed.disconnect(
                 self._on_post_processing_failed
             )
+            old_transcriber.post_processing_started.disconnect(
+                self._on_post_processing_started
+            )
 
             self._transcriber = Transcriber(new_config)
             self._recorder.recording_finished.connect(self._transcriber.transcribe)
@@ -311,6 +331,9 @@ class App(QObject):
             self._transcriber.transcription_error.connect(self._on_transcription_error)
             self._transcriber.post_processing_failed.connect(
                 self._on_post_processing_failed
+            )
+            self._transcriber.post_processing_started.connect(
+                self._on_post_processing_started
             )
         else:
             # Propagate config changes (e.g. idle-unload timeout) without rebuild.
@@ -582,6 +605,22 @@ class App(QObject):
         self._arm_start_trigger_suppression()
         return True
 
+    def _cancel_recording(self, source: str) -> None:
+        """Drop the recording in progress without transcribing it (Esc / overlay ×)."""
+        if not self._recording_active and not self._recording_start_pending:
+            return
+        _log.info("Recording cancelled (source=%s)", source)
+        self._listener.end_dictation()
+        self._tray.setIcon(_make_tray_icon())
+        self._stop_recording_countdown()
+        self._recording_start_pending = False
+        if self._recording_active:
+            self._recording_active = False
+            self._recorder.stop(discard=True)
+        self._restore_playback_mute()
+        self._overlay.show_state(OverlayState.HIDDEN)
+        self._arm_start_trigger_suppression()
+
     def _request_recording_stop(self, source: str) -> None:
         if not self._recording_active and not self._recording_start_pending:
             _log.debug("Ignoring %s stop trigger: recording already idle", source)
@@ -712,6 +751,11 @@ class App(QObject):
     def _on_recording_started(self) -> None:
         _log.debug("Recording started")
         self._tray.setIcon(_make_tray_icon(color=_RECORDING_RED))
+        # Load Whisper and the local LLM while the user speaks, not after.
+        self._transcriber.warm_up()
+        self._paste_target = frontmost_app()
+        self._overlay.place_near(focused_text_rect(self._paste_target))
+        self._listener.dictating = True
 
         self._stop_transcription_watchdog()
         self._timeout_was_cuda_retry = False
@@ -738,6 +782,8 @@ class App(QObject):
 
     def _on_recording_stopped(self) -> None:
         _log.debug("Recording stopped; transcribing")
+        self._recording_stopped_at = time.monotonic()
+        self._listener.end_dictation()
         self._tray.setIcon(_make_tray_icon())
         self._stop_recording_countdown()
 
@@ -764,6 +810,7 @@ class App(QObject):
 
     def _on_recording_error(self, msg: str) -> None:
         _log.error("Recording error: %s", msg)
+        self._listener.end_dictation()
         self._recording_start_pending = False
         self._recording_active = False
         self._stop_recording_countdown()
@@ -836,14 +883,36 @@ class App(QObject):
             return
 
         copy_to_clipboard(stripped)
+        pasted = self._paste_transcription()
+        _log.info(
+            "Dictation delivered %.2f s after recording stopped (pasted=%s)",
+            time.monotonic() - self._recording_stopped_at,
+            pasted,
+        )
         entry = self._transcription_history.add(stripped)
         _log.info("Added transcription history entry id=%s", entry.id)
         self._transcription_history_window.set_entries(
             self._transcription_history.list_entries()
         )
         self._set_retry_action_enabled(False)
-        self._overlay.show_state(OverlayState.DONE)
+        self._overlay.show_state(OverlayState.PASTED if pasted else OverlayState.DONE)
         play_cue("done")
+
+    def _paste_transcription(self) -> bool:
+        """Paste the copied text into the app that had focus. False if it stays copied."""
+        if not (self._config.auto_paste and is_macos()):
+            return False
+        if not is_accessibility_trusted():
+            request_accessibility_trust()  # native prompt, shown once
+            return False
+        # A click on the overlay makes spkup active; give focus back before pasting.
+        delay_ms = 150 if reactivate_if_needed(self._paste_target) else 0
+        QTimer.singleShot(delay_ms, paste_clipboard)
+        return True
+
+    def _on_post_processing_started(self) -> None:
+        if self._transcribing_active:
+            self._overlay.show_state(OverlayState.POLISHING)
 
     def _on_post_processing_failed(self, reason: str) -> None:
         if QSystemTrayIcon.supportsMessages():

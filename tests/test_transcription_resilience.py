@@ -37,6 +37,9 @@ def _make_stub_app(
     """Return a minimal App shell with all heavy dependencies replaced by mocks."""
     app = QObject.__new__(App)
     QObject.__init__(app)
+    app._listener = MagicMock()
+    app._paste_target = None
+    app._recording_stopped_at = 0.0
 
     app._config = AppConfig(device=device, transcription_timeout_seconds=timeout_seconds)
     app._timeout_was_cuda_retry = timeout_was_cuda_retry

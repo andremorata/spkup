@@ -89,7 +89,8 @@ class AudioRecorder(QObject):
         if samples.size:
             self._level = rms_to_level(float(np.sqrt(np.mean(np.square(samples)))))
 
-    def stop(self):
+    def stop(self, *, discard: bool = False):
+        """Stop recording and emit the audio, or drop it when *discard* is set."""
         if self._stream is None:
             return
 
@@ -98,6 +99,11 @@ class AudioRecorder(QObject):
         self._stream.close()
         self._stream = None
         self._level = 0.0
+
+        if discard:
+            self._chunks = []
+            _log.debug("Recording discarded")
+            return
 
         if self._chunks:
             audio = np.concatenate(self._chunks)

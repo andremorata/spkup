@@ -1,6 +1,6 @@
 # spkup
 
-Push-to-talk speech-to-text for Windows and Apple Silicon macOS. Hold a hotkey or single-click the tray/menu-bar icon, speak, release or click again — transcribed text lands in your clipboard.
+Push-to-talk speech-to-text for Windows and Apple Silicon macOS. Hold a hotkey or single-click the tray/menu-bar icon, speak, release or click again — transcribed text lands in your clipboard, and on macOS it is pasted where your cursor is.
 
 - Global hotkey (configurable, default `Ctrl+Shift+Space`)
 - Single left-click tray icon toggle for record / stop (on macOS the context menu opens with a right-click)
@@ -8,7 +8,8 @@ Push-to-talk speech-to-text for Windows and Apple Silicon macOS. Hold a hotkey o
 - Mixed Portuguese + English support (auto-detect)
 - Custom vocabulary and whole-word replacements for names Whisper gets wrong
 - Optional LLM clean-up of the transcript, local (Ollama, LM Studio) or OpenAI
-- Minimal always-on-top overlay with a live waveform that follows your voice, plus transcribing / copied states
+- Small floating pill above the text cursor (macOS) with a calm waveform that swells with your voice and a red recording dot. Hover it for the elapsed time, cancel (Esc) and finish (↵ or your hotkey). It then shows Transcribing, Polishing and Pasted / Copied
+- Fast: Whisper and the local LLM load while you speak, and dictations under 15 words skip the LLM. About 0.2 s from release to text for a short phrase and 1.7 s for 30 s of speech with AI Cleanup on (M5 Max, `medium`, `gemma4:e4b`)
 - Lives in the system tray; zero friction
 - Startup update checks against GitHub Releases, enabled by default and confirm-before-apply
 

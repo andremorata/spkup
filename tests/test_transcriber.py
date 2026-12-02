@@ -346,7 +346,8 @@ def _run_worker_with(config: AppConfig, raw: str) -> list[str]:
     return emitted
 
 
-def test_worker_applies_llm_then_replacements() -> None:
+def test_worker_applies_llm_then_replacements(monkeypatch) -> None:
+    monkeypatch.setattr("spkup.transcriber.POST_PROCESSING_MIN_WORDS", 0)
     config = AppConfig(
         post_processing_enabled=True,
         replacements={"tempo base": "Tempobase"},
@@ -408,7 +409,8 @@ def test_cancelled_worker_does_not_call_llm() -> None:
     assert emitted == ["secret dictation"]
 
 
-def test_worker_reports_post_processing_failure() -> None:
+def test_worker_reports_post_processing_failure(monkeypatch) -> None:
+    monkeypatch.setattr("spkup.transcriber.POST_PROCESSING_MIN_WORDS", 0)
     config = AppConfig(post_processing_enabled=True)
     worker = _TranscriptionWorker(np.zeros(1600, dtype=np.float32), "tiny", "cpu", "int8", config)
     failures: list[str] = []
@@ -440,3 +442,84 @@ def test_facade_relays_post_processing_failure_only_for_active_job() -> None:
     t._on_worker_post_processing_failed(3, "model not found")
 
     assert relayed == ["model not found"]
+
+
+def test_worker_skips_llm_for_short_dictation_but_still_replaces() -> None:
+    config = AppConfig(post_processing_enabled=True, replacements={"speak up": "spkup"})
+    with patch("spkup.transcriber.post_process") as pp:
+        emitted = _run_worker_with(config, "open speak up now")
+
+    pp.assert_not_called()
+    assert emitted == ["open spkup now"]
+
+
+def test_worker_announces_llm_stage_only_when_it_runs() -> None:
+    long_text = " ".join(["word"] * 15)
+    config = AppConfig(post_processing_enabled=True)
+    worker = _TranscriptionWorker(np.zeros(1600, dtype=np.float32), "tiny", "cpu", "int8", config)
+    stages: list[bool] = []
+    worker.post_processing_started.connect(lambda: stages.append(True))
+    with patch.object(worker, "_run_transcription", return_value=long_text), patch(
+        "spkup.transcriber.post_process", return_value=long_text
+    ) as pp:
+        worker.run()
+
+    pp.assert_called_once()
+    assert stages == [True]
+
+
+def test_warm_up_loads_whisper_vad_and_llm(monkeypatch) -> None:
+    from spkup import transcriber
+
+    monkeypatch.setattr("spkup.transcriber.uses_mlx_engine", lambda: True)
+    loaded: list[str] = []
+    monkeypatch.setattr(transcriber, "_load_mlx_model", loaded.append)
+    llm = MagicMock()
+    monkeypatch.setattr(transcriber, "warm_up_post_processing", llm)
+    vad = SimpleNamespace(get_vad_model=MagicMock())
+    config = AppConfig(model_size="medium", post_processing_enabled=True)
+    with patch("spkup.transcriber.is_downloaded", return_value=True), patch(
+        "spkup.transcriber.model_path", return_value=Path("/models/medium")
+    ), patch.dict("sys.modules", {"faster_whisper.vad": vad}):
+        transcriber.warm_up(config)
+
+    assert loaded == [str(Path("/models/medium"))]
+    vad.get_vad_model.assert_called_once()
+    llm.assert_called_once_with(config)
+
+
+def test_warm_up_never_raises_when_loading_fails(monkeypatch) -> None:
+    from spkup import transcriber
+
+    monkeypatch.setattr(
+        transcriber, "_load_faster_whisper", MagicMock(side_effect=RuntimeError("boom"))
+    )
+    with patch("spkup.transcriber.is_downloaded", return_value=True):
+        transcriber.warm_up(AppConfig(post_processing_enabled=False))
+
+
+def test_faster_whisper_warm_up_fills_the_cache_the_worker_reads() -> None:
+    from spkup import transcriber
+
+    transcriber.unload_cached_model()
+    created: list[str] = []
+
+    class FakeModel:
+        def __init__(self, path, device, compute_type) -> None:
+            created.append(device)
+
+        def transcribe(self, _audio, **_kwargs):
+            return [SimpleNamespace(text="warm")], None
+
+    config = AppConfig(model_size="large-v3", device="cpu", compute_type="int8")
+    with patch("spkup.transcriber.is_downloaded", return_value=True), patch(
+        "spkup.transcriber.model_path", return_value=Path("/models/large-v3")
+    ), patch.dict("sys.modules", {"faster_whisper": SimpleNamespace(WhisperModel=FakeModel)}):
+        transcriber.warm_up(config)
+        worker = _TranscriptionWorker(
+            np.zeros(1600, dtype=np.float32), "large-v3", "cpu", "int8", config
+        )
+        assert worker._run_transcription() == "warm"
+
+    assert created == ["cpu"]  # loaded once, by the warm-up
+    transcriber.unload_cached_model()

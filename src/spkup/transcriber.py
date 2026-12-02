@@ -12,6 +12,7 @@ from spkup.config import AppConfig
 from spkup.model_manager import ModelNotFoundError, is_downloaded, model_path
 from spkup.platform_support import uses_mlx_engine
 from spkup.post_processing import apply_replacements, post_process
+from spkup.post_processing import warm_up as warm_up_post_processing
 
 _log = logging.getLogger(__name__)
 
@@ -23,6 +24,11 @@ _log = logging.getLogger(__name__)
 # models when settings change without an explicit invalidation step.
 _model_cache: dict[tuple[str, str, str], object] = {}
 _model_cache_lock = threading.Lock()
+# Serializes model loads (and MLX inference) between the warm-up thread and workers.
+_model_load_lock = threading.Lock()
+
+# Whisper already punctuates short phrases well; the LLM round trip is not worth it there.
+POST_PROCESSING_MIN_WORDS = 15
 
 
 def _get_cached_model(key: tuple[str, str, str]) -> object | None:
@@ -48,6 +54,57 @@ def unload_cached_model() -> None:
 
         mx.clear_cache()
     _log.info("Whisper model unloaded from cache")
+
+
+def warm_up(config: AppConfig) -> None:
+    """Load the Whisper model, the VAD and the local LLM while the user speaks.
+
+    Blocking; call it from a plain background thread. Never touches Qt.
+    """
+    started = time.monotonic()
+    try:
+        if is_downloaded(config.model_size):
+            if uses_mlx_engine():
+                _load_mlx_model(str(model_path(config.model_size)))
+                from faster_whisper.vad import get_vad_model
+
+                get_vad_model()
+            else:
+                _load_faster_whisper(config)
+    except Exception as exc:  # the real transcription reports errors
+        _log.warning("Whisper warm-up failed: %s", exc)
+    if config.post_processing_enabled:
+        warm_up_post_processing(config)
+    _log.info("Warm-up finished in %.2f s", time.monotonic() - started)
+
+
+def _load_mlx_model(model_path_str: str) -> None:
+    import mlx_whisper
+    from mlx_whisper.transcribe import ModelHolder
+
+    with _model_load_lock:
+        if ModelHolder.model is not None and ModelHolder.model_path == model_path_str:
+            return
+        # A dummy pass, not just a load: MLX ties lazily built arrays to the stream of
+        # the thread that made them while that thread lives, so the worker thread could
+        # not use them. Running the model once materializes them.
+        mlx_whisper.transcribe(
+            np.zeros(16000, dtype=np.float32), path_or_hf_repo=model_path_str, language="en"
+        )
+
+
+def _load_faster_whisper(config: AppConfig) -> None:
+    mp = str(model_path(config.model_size))
+    key = (mp, config.device, config.compute_type)
+    with _model_load_lock:
+        # Any cached device counts: after a CUDA failure the worker caches the CPU fallback.
+        if any(cached_key[0] == mp for cached_key in _model_cache):
+            return
+        from faster_whisper import WhisperModel
+
+        _set_cached_model(
+            key, WhisperModel(mp, device=config.device, compute_type=config.compute_type)
+        )
 
 
 def _should_fallback_to_cpu(device: str, exc: Exception) -> bool:
@@ -99,6 +156,7 @@ class _TranscriptionWorker(QThread):
 
     finished = pyqtSignal(str)
     error = pyqtSignal(str)
+    post_processing_started = pyqtSignal()
     post_processing_failed = pyqtSignal(str)
 
     def __init__(
@@ -126,7 +184,14 @@ class _TranscriptionWorker(QThread):
                 and self._config.post_processing_enabled
                 and not self.isInterruptionRequested()
             ):
-                text = post_process(text, self._config, self.post_processing_failed.emit)
+                words = len(text.split())
+                if words < POST_PROCESSING_MIN_WORDS:
+                    _log.info("Post-processing skipped: %d words", words)
+                else:
+                    self.post_processing_started.emit()
+                    text = post_process(
+                        text, self._config, self.post_processing_failed.emit
+                    )
             self.finished.emit(apply_replacements(text, self._config.replacements))
         except Exception as exc:
             _log.error("Transcription error: %s", exc)
@@ -195,9 +260,12 @@ class _TranscriptionWorker(QThread):
 
         _log.debug("Loading model...")
         model_load_started = time.monotonic()
-        model = model_cls(model_path_str, device=device, compute_type=compute_type)
+        with _model_load_lock:
+            model = _get_cached_model(cache_key)  # the warm-up may have loaded it
+            if model is None:
+                model = model_cls(model_path_str, device=device, compute_type=compute_type)
+                _set_cached_model(cache_key, model)
         _log.info("Model loaded in %.1f s", time.monotonic() - model_load_started)
-        _set_cached_model(cache_key, model)
         return self._transcribe_with(model)
 
     def _transcribe_mlx(self, model_path_str: str) -> str:
@@ -217,12 +285,13 @@ class _TranscriptionWorker(QThread):
         if speech.size == 0:
             _log.info("VAD found no speech")
             return ""
-        result = mlx_whisper.transcribe(
-            speech,
-            path_or_hf_repo=model_path_str,
-            language=None,
-            initial_prompt=self._prompt,
-        )
+        with _model_load_lock:  # waits for a warm-up that is still loading the model
+            result = mlx_whisper.transcribe(
+                speech,
+                path_or_hf_repo=model_path_str,
+                language=None,
+                initial_prompt=self._prompt,
+            )
         text = str(result["text"]).strip()
         _log.info("Inference completed in %.2f s", time.monotonic() - started)
         return text
@@ -255,6 +324,7 @@ class Transcriber(QObject):
 
     transcription_finished = pyqtSignal(str)
     transcription_error = pyqtSignal(str)
+    post_processing_started = pyqtSignal()
     post_processing_failed = pyqtSignal(str)
 
     def __init__(self, config: AppConfig) -> None:
@@ -291,6 +361,11 @@ class Transcriber(QObject):
 
     def _on_idle_unload_timeout(self) -> None:
         unload_cached_model()
+
+    def warm_up(self) -> None:
+        """Start loading the models in the background; call when recording starts."""
+        self._restart_idle_timer()  # no idle unload while the user is speaking
+        threading.Thread(target=warm_up, args=(self._config,), daemon=True).start()
 
     @property
     def has_pending_retry(self) -> bool:
@@ -413,6 +488,9 @@ class Transcriber(QObject):
         worker._error_slot = lambda message, job_id=job_id: self._on_worker_error(
             job_id, message
         )
+        worker._post_processing_started_slot = (
+            lambda job_id=job_id: self._on_worker_post_processing_started(job_id)
+        )
         worker._post_processing_failed_slot = (
             lambda reason, job_id=job_id: self._on_worker_post_processing_failed(
                 job_id, reason
@@ -422,6 +500,7 @@ class Transcriber(QObject):
         self._active_job_id = job_id
         worker.finished.connect(worker._finished_slot)
         worker.error.connect(worker._error_slot)
+        worker.post_processing_started.connect(worker._post_processing_started_slot)
         worker.post_processing_failed.connect(worker._post_processing_failed_slot)
         worker.start()
 
@@ -429,6 +508,10 @@ class Transcriber(QObject):
         for signal, slot in (
             (worker.finished, getattr(worker, "_finished_slot", None)),
             (worker.error, getattr(worker, "_error_slot", None)),
+            (
+                worker.post_processing_started,
+                getattr(worker, "_post_processing_started_slot", None),
+            ),
             (
                 worker.post_processing_failed,
                 getattr(worker, "_post_processing_failed_slot", None),
@@ -498,6 +581,10 @@ class Transcriber(QObject):
         self.cleanup_worker()
         self._restart_idle_timer()
         self.transcription_finished.emit(text)
+
+    def _on_worker_post_processing_started(self, job_id: int) -> None:
+        if job_id == self._active_job_id:
+            self.post_processing_started.emit()
 
     def _on_worker_post_processing_failed(self, job_id: int, reason: str) -> None:
         if job_id == self._active_job_id:

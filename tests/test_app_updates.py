@@ -40,6 +40,9 @@ class _FakeWorker:
 def _stub_app(config: AppConfig) -> App:
     app = QObject.__new__(App)
     QObject.__init__(app)
+    app._listener = MagicMock()
+    app._paste_target = None
+    app._recording_stopped_at = 0.0
     app._config = config
     app._update_check_worker = None
     app._update_download_worker = None

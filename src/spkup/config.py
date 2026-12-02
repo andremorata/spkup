@@ -34,6 +34,8 @@ class AppConfig:
     post_processing_instructions: str = ""
     # "" sends nothing (model default); gemma4 and other thinking models are ~5x faster with "none".
     post_processing_reasoning_effort: str = "none"
+    # macOS: paste the dictation into the focused app (needs Accessibility).
+    auto_paste: bool = True
 
 
 CONFIG_DIR = user_config_dir()

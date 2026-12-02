@@ -68,6 +68,13 @@ Runtime errors surface to the user in two ways:
 
 The overlay transitions to `HIDDEN` on any error so it does not get stuck in TRANSCRIBING state.
 
+Dictation latency lines (INFO):
+
+- `Warm-up finished in N s`: models loaded while the user spoke. `Whisper warm-up failed` / `Post-processing warm-up failed` are WARNINGs; the real transcription still runs and reports its own errors.
+- `Post-processing skipped: N words`: the dictation was under 15 words, so the LLM was not called.
+- `Dictation delivered N s after recording stopped (pasted=True|False)`: end of speech to text in the clipboard (and pasted). Use it to check the 1 to 1.8 s target.
+- `Recording cancelled (source=esc|overlay)`: the recording was discarded.
+
 ---
 
 ## 6. Troubleshooting
