@@ -9,6 +9,12 @@ and the source `__version__`.
 ### Added
 - Start on login now works on macOS too, and Settings → General has a Start on login switch on both platforms. It stays in sync with the tray menu and with System Settings → Login Items. On macOS it needs the packaged app.
 
+## [0.4.1] — 2026-12-02
+
+### Fixed
+- macOS: v0.4.0 quit a second after opening when the Accessibility permission was missing, which is always the case right after an update. The read-aloud notice now waits for the menu-bar icon, and an unexpected error in the app is logged instead of closing it.
+- macOS: the downloaded app could not reach HTTPS servers (update check, OpenAI, ElevenLabs) and logged `CERTIFICATE_VERIFY_FAILED`. It now uses the CA certificates bundled with the app.
+
 ## [0.4.0] — 2026-12-02
 
 ### Added

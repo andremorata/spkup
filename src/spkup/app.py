@@ -179,13 +179,6 @@ class App(QObject):
         else:
             self._overlay.set_shortcut_hints([], [hotkey_hint])
 
-        # Read aloud (macOS): its own shortcut toggles reading the selection; Esc stops it.
-        self._read_aloud: ReadAloud | None = None
-        if is_macos():
-            self._read_aloud = ReadAloud(self._config.read_aloud_hotkey)
-            self._read_aloud.notice.connect(self._on_read_aloud_notice)
-            self._read_aloud.start()
-
         self._app.aboutToQuit.connect(self._cleanup)
 
         # Tray icon & menu
@@ -244,6 +237,15 @@ class App(QObject):
         if not is_macos():
             self._tray.setContextMenu(self._menu)
         self._tray.show()
+
+        # Read aloud (macOS): its own shortcut toggles reading the selection; Esc stops it.
+        # Started after the tray: start() emits `notice` right away when Accessibility is
+        # missing (always true after an update re-signs the app), and the slot uses the tray.
+        self._read_aloud: ReadAloud | None = None
+        if is_macos():
+            self._read_aloud = ReadAloud(self._config.read_aloud_hotkey)
+            self._read_aloud.notice.connect(self._on_read_aloud_notice)
+            self._read_aloud.start()
 
         _log.info(
             "spkup starting (first_run=%s, model=%s)", is_first_run, self._config.model_size

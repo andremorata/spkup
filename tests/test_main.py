@@ -52,3 +52,40 @@ def test_dll_search_dirs_include_bundle_dirs_in_frozen_mode(tmp_path: Path) -> N
             bundle.resolve(),
             bundle_cuda_bin.resolve(),
         ]
+
+
+def test_frozen_macos_app_uses_certifi_ca_bundle(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    certifi = SimpleNamespace(where=lambda: "/bundle/certifi/cacert.pem")
+    monkeypatch.setitem(__main__.sys.modules, "certifi", certifi)  # not installed on Windows CI
+    monkeypatch.delenv("SSL_CERT_FILE", raising=False)
+    monkeypatch.setattr(__main__, "is_frozen_build", lambda: True)
+    monkeypatch.setattr(__main__.sys, "platform", "darwin")
+
+    __main__._use_bundled_ca_certificates()
+
+    assert __main__.os.environ["SSL_CERT_FILE"] == "/bundle/certifi/cacert.pem"
+
+
+def test_ca_bundle_keeps_a_user_setting_and_skips_other_builds(monkeypatch) -> None:
+    monkeypatch.setenv("SSL_CERT_FILE", "/custom/ca.pem")
+    monkeypatch.setattr(__main__, "is_frozen_build", lambda: True)
+    monkeypatch.setattr(__main__.sys, "platform", "darwin")
+    __main__._use_bundled_ca_certificates()
+    assert __main__.os.environ["SSL_CERT_FILE"] == "/custom/ca.pem"
+
+    monkeypatch.delenv("SSL_CERT_FILE")
+    monkeypatch.setattr(__main__, "is_frozen_build", lambda: False)
+    __main__._use_bundled_ca_certificates()
+    assert "SSL_CERT_FILE" not in __main__.os.environ
+
+
+def test_unhandled_exceptions_are_logged_not_fatal(caplog) -> None:
+    try:
+        raise AttributeError("'App' object has no attribute '_tray'")
+    except AttributeError as exc:
+        __main__._log_unhandled_exception(type(exc), exc, exc.__traceback__)
+
+    assert "Unhandled exception" in caplog.text
+    assert "_tray" in caplog.text
