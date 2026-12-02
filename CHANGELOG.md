@@ -6,6 +6,9 @@ and the source `__version__`.
 
 ## [Unreleased]
 
+### Added
+- macOS: read the selected text aloud in any app. Press `ctrl+shift+r` to start; press it again or Esc to stop. With an ElevenLabs API key (Settings → Read Aloud, kept in the system keychain) it reads with the Fernanda voice; without one, or offline, the system voice Luciana (Enhanced) reads it. Needs the Accessibility permission.
+
 ## [0.3.0] — 2026-11
 
 ### Added

@@ -52,6 +52,8 @@ No APM, no distributed tracing, no metrics dashboards.
 | CUDA OOM, falling back to CPU | WARNING | `transcriber` |
 | LLM post-processing completed, latency, provider, model | INFO | `post_processing` |
 | LLM post-processing failed (connection, HTTP status plus the server's error message, timeout, bad JSON, empty reply, missing key, keyring error), provider, model, reason; raw text used and a tray notification shows the reason | WARNING | `post_processing` |
+| Read aloud started: seconds from shortcut to the first ElevenLabs audio (model, character count), or to the `say` launch | INFO | `read_aloud` |
+| Read aloud fell back to the system voice (HTTP status, timeout, offline) or the stream broke mid-way; selected text and the API key are never logged | WARNING | `read_aloud` |
 | Mic error | ERROR | `recorder` |
 | Settings saved | INFO | `settings_dialog` |
 | Model download progress | DEBUG | `model_manager` |

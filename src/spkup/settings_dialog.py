@@ -37,6 +37,7 @@ from spkup.model_manager import (
 )
 from spkup.platform_support import is_macos, supports_playback_mute, uses_mlx_engine
 from spkup.post_processing import KEYRING_SERVICE, KEYRING_USERNAME, OPENAI_BASE_URL
+from spkup.read_aloud import KEYRING_USERNAME as ELEVENLABS_KEYRING_USERNAME
 from spkup.transcriber import VOCABULARY_PROMPT_MAX_CHARS
 
 
@@ -334,6 +335,8 @@ class SettingsDialog(QDialog):
             ("Vocabulary", self._build_vocabulary_page(config)),
             ("AI Cleanup", self._build_cleanup_page(config)),
         ]
+        if is_macos():
+            pages.append(("Read Aloud", self._build_read_aloud_page(config)))
 
         self._sidebar = QListWidget()
         self._sidebar.setObjectName("sidebar")
@@ -680,6 +683,46 @@ class SettingsDialog(QDialog):
             _section("Prompt"), instructions,
         )
 
+    def _build_read_aloud_page(self, config: AppConfig) -> QScrollArea:
+        self._read_aloud_hotkey_edit = HotkeyEdit(config.read_aloud_hotkey)
+        self._read_aloud_hotkey_edit.setFixedWidth(200)
+        self._read_aloud_hotkey_edit.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._read_aloud_hotkey_edit.hotkey_changed.connect(
+            lambda v: setattr(self._config, "read_aloud_hotkey", v)
+        )
+        shortcut = _Card()
+        shortcut.row(
+            "Read selection aloud",
+            self._read_aloud_hotkey_edit,
+            "Press to read the selected text. Press again or Esc to stop. "
+            "A new shortcut takes effect after restarting spkup.",
+        )
+
+        self._elevenlabs_key_edit = QLineEdit()
+        self._elevenlabs_key_edit.setFixedWidth(240)
+        self._elevenlabs_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        try:
+            stored = bool(keyring.get_password(KEYRING_SERVICE, ELEVENLABS_KEYRING_USERNAME))
+        except Exception:
+            stored = False
+        self._elevenlabs_key_edit.setPlaceholderText(
+            "Stored in the system keychain. Leave blank to keep it."
+            if stored
+            else "Paste your ElevenLabs API key"
+        )
+        voice = _Card()
+        voice.row(
+            "ElevenLabs API key",
+            self._elevenlabs_key_edit,
+            "Reads with the Fernanda voice; the selected text is sent to ElevenLabs. "
+            "Without a key or internet, the system voice Luciana reads it.",
+        )
+        return _page(
+            "Read Aloud",
+            _section("Shortcut"), shortcut,
+            _section("Voice"), voice,
+        )
+
     # ---------- Slots --------------------------------------------------------
 
     def _update_cleanup_enabled(self, enabled: bool) -> None:
@@ -825,6 +868,15 @@ class SettingsDialog(QDialog):
         )
 
     def _on_save(self) -> None:
+        if is_macos() and parse_hotkey(self._config.read_aloud_hotkey) == parse_hotkey(
+            self._config.hotkey
+        ):
+            QMessageBox.warning(
+                self,
+                "Shortcut already in use",
+                "The read-aloud shortcut must differ from the push-to-talk shortcut.",
+            )
+            return
         if self._post_processing_toggle.isChecked() and not (
             self._base_url_edit.text().strip() and self._llm_model_edit.text().strip()
         ):
@@ -856,6 +908,17 @@ class SettingsDialog(QDialog):
                 keyring.set_password(KEYRING_SERVICE, KEYRING_USERNAME, api_key)
             except Exception as exc:
                 QMessageBox.warning(self, "API key not saved", str(exc))
+                return
+        elevenlabs_key = (
+            self._elevenlabs_key_edit.text().strip() if is_macos() else ""
+        )
+        if elevenlabs_key:
+            try:
+                keyring.set_password(
+                    KEYRING_SERVICE, ELEVENLABS_KEYRING_USERNAME, elevenlabs_key
+                )
+            except Exception as exc:
+                QMessageBox.warning(self, "ElevenLabs key not saved", str(exc))
                 return
         if self._post_processing_toggle.isChecked() and self._is_openai() and not api_key:
             try:
