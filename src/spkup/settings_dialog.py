@@ -27,6 +27,12 @@ from PyQt6.QtWidgets import (
 )
 
 from spkup.audio_devices import list_input_devices, spec_from_device
+from spkup.autostart import (
+    autostart_available,
+    disable_autostart,
+    enable_autostart,
+    is_autostart_enabled,
+)
 from spkup.config import AppConfig, save
 from spkup.hotkey import parse_hotkey
 from spkup.model_manager import (
@@ -470,6 +476,19 @@ class SettingsDialog(QDialog):
             else "Where the recording indicator appears on screen.",
         )
 
+        # Not in AppConfig: the Run key or Login Items hold the real state.
+        self._autostart_checkbox = QCheckBox()
+        self._autostart_checkbox.setChecked(is_autostart_enabled())
+        self._autostart_checkbox.setEnabled(autostart_available())
+        startup = _Card()
+        startup.row(
+            "Start on login",
+            self._autostart_checkbox,
+            "Open spkup when you log in."
+            if autostart_available()
+            else "Available in the packaged app only.",
+        )
+
         self._updates_checkbox = QCheckBox()
         self._updates_checkbox.setChecked(config.check_updates_on_startup)
         self._updates_checkbox.toggled.connect(
@@ -487,6 +506,7 @@ class SettingsDialog(QDialog):
             _section("Shortcut"), shortcut,
             _section("Audio"), audio,
             _section("Appearance"), overlay,
+            _section("Startup"), startup,
             _section("Updates"), updates,
         )
 
@@ -1002,6 +1022,16 @@ class SettingsDialog(QDialog):
                     "OpenAI API key missing",
                     "Paste your OpenAI API key, or turn post-processing off.",
                 )
+                return
+        autostart = self._autostart_checkbox.isChecked()
+        if autostart_available() and autostart != is_autostart_enabled():
+            try:
+                if autostart:
+                    enable_autostart()
+                else:
+                    disable_autostart()
+            except Exception as exc:
+                QMessageBox.warning(self, "Start on login not changed", str(exc))
                 return
         if len(", ".join(self._config.vocabulary)) > VOCABULARY_PROMPT_MAX_CHARS:
             message = (

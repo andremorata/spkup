@@ -90,7 +90,7 @@ def ui_font_family(sys_platform: str | None = None) -> str:
 
 
 def supports_autostart(sys_platform: str | None = None) -> bool:
-    return is_windows(sys_platform)
+    return is_windows(sys_platform) or is_macos(sys_platform)
 
 
 def supports_playback_mute(sys_platform: str | None = None) -> bool:

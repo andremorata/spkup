@@ -7,6 +7,7 @@ and the source `__version__`.
 ## [Unreleased]
 
 ### Added
+- Start on login now works on macOS too, and Settings → General has a Start on login switch on both platforms. It stays in sync with the tray menu and with System Settings → Login Items. On macOS it needs the packaged app.
 - Settings → About: current version, available version, a link to the release notes, **Check now** and **Update**.
 - macOS: updates install themselves after you confirm. spkup downloads the release ZIP, checks its size and SHA-256, swaps `spkup.app` where it is installed and restarts. If the new version does not start, the previous one comes back.
 
