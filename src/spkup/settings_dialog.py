@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import dataclasses
+import time
 from typing import cast
 
 from PyQt6.QtCore import Qt, pyqtSignal
@@ -34,7 +35,7 @@ from spkup.autostart import (
 )
 from spkup.config import AppConfig, save
 from spkup.hotkey import parse_hotkey
-from spkup.keychain import has_secret, set_secret
+from spkup.keychain import get_secret, has_secret, set_secret
 from spkup.model_manager import (
     _ModelDownloadWorker,
     delete_model,
@@ -44,6 +45,14 @@ from spkup.model_manager import (
 from spkup.platform_support import is_macos, supports_playback_mute, uses_mlx_engine
 from spkup.post_processing import KEYRING_SERVICE, KEYRING_USERNAME, OPENAI_BASE_URL
 from spkup.read_aloud import KEYRING_USERNAME as ELEVENLABS_KEYRING_USERNAME
+from spkup.read_aloud import (
+    SPEED_MAX,
+    SPEED_MIN,
+    TEST_PHRASE,
+    VoiceListWorker,
+    _SpeechWorker,
+    list_system_voices,
+)
 from spkup.transcriber import VOCABULARY_PROMPT_MAX_CHARS
 from spkup.update_checker import RELEASES_PAGE_URL, UpdateInfo
 from spkup.updater import can_auto_apply_update
@@ -246,6 +255,16 @@ class _Card(QFrame):
         return self.add(row)
 
 
+class _LazyComboBox(QComboBox):
+    """Combo box that says when its list is about to open, so items load on demand."""
+
+    about_to_show = pyqtSignal()
+
+    def showPopup(self) -> None:
+        self.about_to_show.emit()
+        super().showPopup()
+
+
 def _section(title: str) -> QLabel:
     label = QLabel(title)
     label.setObjectName("section")
@@ -338,6 +357,10 @@ class SettingsDialog(QDialog):
         self._config = dataclasses.replace(config)
         self._download_worker: _ModelDownloadWorker | None = None
         self._progress_dlg: QProgressDialog | None = None
+        self._voice_list_worker: VoiceListWorker | None = None
+        self._test_worker: _SpeechWorker | None = None
+        self._elevenlabs_voices_loaded = False
+        self._system_voices_loaded = False
 
         pages = [
             ("General", self._build_general_page(config)),
@@ -757,9 +780,59 @@ class SettingsDialog(QDialog):
         voice.row(
             "ElevenLabs API key",
             self._elevenlabs_key_edit,
-            "Reads with the Fernanda voice; the selected text is sent to ElevenLabs. "
-            "Without a key or internet, the system voice Luciana reads it.",
+            "Reads with the ElevenLabs voice below; the selected text is sent to ElevenLabs. "
+            "Without a key or internet, the system voice reads it.",
         )
+
+        # Only the saved voice until the user opens the list: fetching needs the key.
+        self._elevenlabs_voice_combo = _LazyComboBox()
+        self._elevenlabs_voice_combo.setFixedWidth(240)
+        self._elevenlabs_voice_combo.addItem(
+            config.read_aloud_elevenlabs_voice_name or config.read_aloud_elevenlabs_voice_id,
+            config.read_aloud_elevenlabs_voice_id,
+        )
+        self._elevenlabs_voice_combo.about_to_show.connect(self._load_elevenlabs_voices)
+        self._elevenlabs_voice_combo.currentIndexChanged.connect(self._on_elevenlabs_voice_changed)
+        voice.row("ElevenLabs voice", self._elevenlabs_voice_combo, "Voices in your account.")
+
+        self._system_voice_combo = _LazyComboBox()
+        self._system_voice_combo.setFixedWidth(240)
+        self._system_voice_combo.addItem(config.read_aloud_system_voice)
+        self._system_voice_combo.about_to_show.connect(self._load_system_voices)
+        self._system_voice_combo.currentTextChanged.connect(
+            lambda v: setattr(self._config, "read_aloud_system_voice", v)
+        )
+        voice.row(
+            "System voice",
+            self._system_voice_combo,
+            "Portuguese (Brazil) voices installed on this Mac. Add more in System Settings → "
+            "Accessibility → Spoken Content → System voice → Manage Voices.",
+        )
+
+        self._speed_combo = QComboBox()
+        self._speed_combo.setFixedWidth(240)
+        steps = round((SPEED_MAX - SPEED_MIN) * 10)
+        for speed in (round(SPEED_MIN + step / 10, 1) for step in range(steps + 1)):
+            self._speed_combo.addItem(f"{speed:.1f}×" + (" (normal)" if speed == 1.0 else ""), speed)
+        index = self._speed_combo.findData(config.read_aloud_speed)
+        # A hand-edited value off the list shows as normal and is kept unless the user picks one.
+        self._speed_combo.setCurrentIndex(index if index >= 0 else self._speed_combo.findData(1.0))
+        self._speed_combo.currentIndexChanged.connect(
+            lambda _i: setattr(self._config, "read_aloud_speed", self._speed_combo.currentData())
+        )
+        voice.row(
+            "Speed",
+            self._speed_combo,
+            "Applies to both voices. There is no pitch setting: ElevenLabs does not offer one.",
+        )
+
+        self._test_voice_btn = QPushButton("Test voice")
+        self._test_voice_btn.clicked.connect(self._on_test_voice)
+        self._voice_status = _secondary("")
+        test_row = voice.row(
+            "Test", self._test_voice_btn, "Reads a short sentence with the settings above."
+        )
+        test_row.layout().itemAt(0).layout().addWidget(self._voice_status)
         return _page(
             "Read Aloud",
             _section("Shortcut"), shortcut,
@@ -812,6 +885,98 @@ class SettingsDialog(QDialog):
         self._install_update_btn.setEnabled(update is not None and can_auto_apply_update())
 
     # ---------- Slots --------------------------------------------------------
+
+    def done(self, a0: int) -> None:
+        # A QThread destroyed while running aborts the process, and the dialog goes away on close.
+        if self._test_worker is not None:
+            self._test_worker.stop()
+            self._test_worker.wait(2000)
+        # NOTE: waits out a voice list request in flight (at most its 10 s timeout).
+        if self._voice_list_worker is not None:
+            self._voice_list_worker.wait()
+        super().done(a0)
+
+    def _elevenlabs_key(self) -> str | None:
+        """Typed key, else the stored one. Reads the Keychain, so call it only on a user action."""
+        typed = self._elevenlabs_key_edit.text().strip()
+        if typed:
+            return typed
+        if not has_secret(KEYRING_SERVICE, ELEVENLABS_KEYRING_USERNAME):
+            return None
+        return get_secret(KEYRING_SERVICE, ELEVENLABS_KEYRING_USERNAME)
+
+    def _load_elevenlabs_voices(self) -> None:
+        worker = self._voice_list_worker
+        if self._elevenlabs_voices_loaded or (worker is not None and worker.isRunning()):
+            return
+        try:
+            api_key = self._elevenlabs_key()
+        except Exception as exc:
+            self._voice_status.setText(f"Could not read the ElevenLabs key: {exc}")
+            return
+        if not api_key:
+            self._voice_status.setText("Add an ElevenLabs API key to list your voices.")
+            return
+        self._voice_status.setText("Loading ElevenLabs voices…")
+        self._voice_list_worker = VoiceListWorker(api_key)
+        self._voice_list_worker.loaded.connect(self._on_elevenlabs_voices_loaded)
+        self._voice_list_worker.failed.connect(
+            lambda msg: self._voice_status.setText(f"Could not load ElevenLabs voices: {msg}")
+        )
+        self._voice_list_worker.start()
+
+    def _on_elevenlabs_voices_loaded(self, voices: list) -> None:
+        combo = self._elevenlabs_voice_combo
+        current = (combo.currentData(), combo.currentText())
+        default = (AppConfig.read_aloud_elevenlabs_voice_id, AppConfig.read_aloud_elevenlabs_voice_name)
+        entries = list(voices)
+        # Keep the saved voice and Fernanda even when the account list lacks them (library voices).
+        for extra in (current, default):
+            if extra[0] not in {voice_id for voice_id, _ in entries}:
+                entries.insert(0, extra)
+        combo.blockSignals(True)
+        combo.clear()
+        for voice_id, name in entries:
+            combo.addItem(name, voice_id)
+        combo.setCurrentIndex(combo.findData(current[0]))
+        combo.blockSignals(False)
+        self._elevenlabs_voices_loaded = True
+        self._voice_status.setText("")
+
+    def _on_elevenlabs_voice_changed(self, _index: int) -> None:
+        self._config.read_aloud_elevenlabs_voice_id = self._elevenlabs_voice_combo.currentData()
+        self._config.read_aloud_elevenlabs_voice_name = self._elevenlabs_voice_combo.currentText()
+
+    def _load_system_voices(self) -> None:
+        if self._system_voices_loaded:
+            return
+        combo = self._system_voice_combo
+        current = combo.currentText()
+        voices = list_system_voices()
+        combo.blockSignals(True)
+        combo.clear()
+        combo.addItems(voices if current in voices else [current, *voices])
+        combo.setCurrentText(current)
+        combo.blockSignals(False)
+        self._system_voices_loaded = bool(voices)
+
+    def _on_test_voice(self) -> None:
+        worker = self._test_worker
+        if worker is not None and worker.isRunning():
+            worker.stop()
+            return
+        try:
+            api_key = self._elevenlabs_key()
+        except Exception as exc:
+            self._voice_status.setText(f"Could not read the ElevenLabs key: {exc}")
+            api_key = None
+        self._test_worker = _SpeechWorker(
+            TEST_PHRASE, api_key, time.monotonic(), dataclasses.replace(self._config)
+        )
+        self._test_worker.notice.connect(self._voice_status.setText)
+        self._test_worker.finished.connect(lambda: self._test_voice_btn.setText("Test voice"))
+        self._test_voice_btn.setText("Stop")
+        self._test_worker.start()
 
     def _on_check_updates(self) -> None:
         self._update_status_label.setText("Checking…")

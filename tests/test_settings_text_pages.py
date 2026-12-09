@@ -2,6 +2,7 @@ import sys
 from unittest.mock import patch
 
 import pytest
+from PyQt6.QtCore import QObject, pyqtSignal
 from PyQt6.QtWidgets import QApplication, QLabel
 
 from spkup.config import AppConfig
@@ -270,3 +271,204 @@ def test_opening_settings_never_reads_a_secret(monkeypatch, dialog_factory) -> N
     dialog._on_save()
     kr.get_password.assert_not_called()
     kr.set_password.assert_not_called()
+
+
+class _FakeVoiceListWorker(QObject):
+    loaded = pyqtSignal(list)
+    failed = pyqtSignal(str)
+    started: list[str] = []
+
+    def __init__(self, api_key: str) -> None:
+        super().__init__()
+        _FakeVoiceListWorker.started.append(api_key)
+
+    def start(self) -> None:
+        pass
+
+    def isRunning(self) -> bool:
+        return False
+
+    def wait(self, *_a) -> bool:
+        return True
+
+
+class _FakeSpeechWorker(QObject):
+    notice = pyqtSignal(str)
+    finished = pyqtSignal()
+    created: list[tuple] = []
+
+    def __init__(self, *args) -> None:
+        super().__init__()
+        self.args = args
+        self.running = False
+        self.stopped = False
+        _FakeSpeechWorker.created.append(self)
+
+    def start(self) -> None:
+        self.running = True
+
+    def isRunning(self) -> bool:
+        return self.running
+
+    def stop(self) -> None:
+        self.stopped = True
+
+    def wait(self, *_a) -> bool:
+        return True
+
+
+@pytest.fixture
+def read_aloud_dialog(monkeypatch, dialog_factory):
+    monkeypatch.setattr("spkup.settings_dialog.is_macos", lambda *a, **k: True)
+    system_lists = []
+    monkeypatch.setattr(
+        "spkup.settings_dialog.list_system_voices",
+        lambda: system_lists.append(True) or ["Eddy (Portuguese (Brazil))", "Luciana (Enhanced)"],
+    )
+    monkeypatch.setattr("spkup.settings_dialog.VoiceListWorker", _FakeVoiceListWorker)
+    monkeypatch.setattr("spkup.settings_dialog._SpeechWorker", _FakeSpeechWorker)
+    _FakeVoiceListWorker.started = []
+    _FakeSpeechWorker.created = []
+
+    def _make(config=None):
+        dialog, kr = dialog_factory(config or AppConfig())
+        saved: list[AppConfig] = []
+        dialog.settings_saved.connect(saved.append)
+        return dialog, kr, saved, system_lists
+
+    return _make
+
+
+def test_read_aloud_page_shows_defaults_without_fetching_anything(read_aloud_dialog) -> None:
+    dialog, kr, saved, system_lists = read_aloud_dialog()
+    kr.stored.add("elevenlabs-api-key")
+
+    assert dialog._elevenlabs_voice_combo.currentText() == "Fernanda"
+    assert dialog._elevenlabs_voice_combo.currentData() == "KHmfNHtEjHhLK9eER20w"
+    assert dialog._system_voice_combo.currentText() == "Luciana (Enhanced)"
+    assert dialog._speed_combo.currentData() == 1.0
+    dialog._on_save()
+
+    kr.get_password.assert_not_called()
+    assert _FakeVoiceListWorker.started == [] and system_lists == []
+    assert saved[0].read_aloud_elevenlabs_voice_id == "KHmfNHtEjHhLK9eER20w"
+    assert saved[0].read_aloud_speed == 1.0
+
+
+def test_elevenlabs_voices_load_only_when_the_picker_opens(read_aloud_dialog) -> None:
+    dialog, kr, saved, _ = read_aloud_dialog()
+    kr.stored.add("elevenlabs-api-key")
+    kr.get_password.return_value = "el-stored"
+
+    dialog._elevenlabs_voice_combo.showPopup()
+    dialog._elevenlabs_voice_combo.hidePopup()
+
+    assert _FakeVoiceListWorker.started == ["el-stored"]
+    dialog._voice_list_worker.loaded.emit([("v1", "Ana"), ("v2", "Bruno")])
+    combo = dialog._elevenlabs_voice_combo
+    # Fernanda stays selectable even when the account list lacks her.
+    assert [combo.itemText(i) for i in range(combo.count())] == ["Fernanda", "Ana", "Bruno"]
+    assert combo.currentText() == "Fernanda"
+
+    combo.setCurrentIndex(combo.findData("v2"))
+    dialog._elevenlabs_voice_combo.showPopup()  # loaded once per dialog
+    dialog._elevenlabs_voice_combo.hidePopup()
+    dialog._on_save()
+
+    assert _FakeVoiceListWorker.started == ["el-stored"]
+    assert saved[0].read_aloud_elevenlabs_voice_id == "v2"
+    assert saved[0].read_aloud_elevenlabs_voice_name == "Bruno"
+
+
+def test_typed_elevenlabs_key_lists_voices_without_the_keychain(read_aloud_dialog) -> None:
+    dialog, kr, _, _ = read_aloud_dialog()
+    dialog._elevenlabs_key_edit.setText("el-typed")
+
+    dialog._load_elevenlabs_voices()
+
+    assert _FakeVoiceListWorker.started == ["el-typed"]
+    kr.get_password.assert_not_called()
+
+
+def test_elevenlabs_voice_list_without_key_or_on_error_says_why(read_aloud_dialog) -> None:
+    dialog, kr, _, _ = read_aloud_dialog()
+
+    dialog._load_elevenlabs_voices()
+    assert _FakeVoiceListWorker.started == []
+    assert "Add an ElevenLabs API key" in dialog._voice_status.text()
+    kr.get_password.assert_not_called()
+
+    dialog._elevenlabs_key_edit.setText("bad")
+    dialog._load_elevenlabs_voices()
+    dialog._voice_list_worker.failed.emit("HTTP Error 401: Unauthorized")
+
+    assert "HTTP Error 401" in dialog._voice_status.text()
+    assert dialog._elevenlabs_voice_combo.currentText() == "Fernanda"
+    dialog._load_elevenlabs_voices()  # a failure can be retried
+    assert _FakeVoiceListWorker.started == ["bad", "bad"]
+
+
+def test_system_voices_listed_on_open_and_choice_saved(read_aloud_dialog) -> None:
+    dialog, _, saved, system_lists = read_aloud_dialog(
+        AppConfig(read_aloud_system_voice="Removed Voice")
+    )
+
+    dialog._system_voice_combo.showPopup()
+    dialog._system_voice_combo.hidePopup()
+    combo = dialog._system_voice_combo
+
+    assert system_lists == [True]
+    assert [combo.itemText(i) for i in range(combo.count())] == [
+        "Removed Voice", "Eddy (Portuguese (Brazil))", "Luciana (Enhanced)",
+    ]
+    combo.setCurrentText("Eddy (Portuguese (Brazil))")
+    dialog._speed_combo.setCurrentIndex(dialog._speed_combo.findData(1.2))
+    dialog._on_save()
+
+    assert saved[0].read_aloud_system_voice == "Eddy (Portuguese (Brazil))"
+    assert saved[0].read_aloud_speed == 1.2
+
+
+def test_speed_options_stay_in_elevenlabs_range_and_keep_unknown_value(read_aloud_dialog) -> None:
+    dialog, _, saved, _ = read_aloud_dialog(AppConfig(read_aloud_speed=0.95))
+    combo = dialog._speed_combo
+
+    assert [combo.itemData(i) for i in range(combo.count())] == [0.7, 0.8, 0.9, 1.0, 1.1, 1.2]
+    assert combo.currentData() == 1.0
+    dialog._on_save()
+    assert saved[0].read_aloud_speed == 0.95
+
+
+def test_test_button_reads_with_unsaved_choices_and_toggles_stop(read_aloud_dialog) -> None:
+    dialog, kr, saved, _ = read_aloud_dialog()
+    dialog._speed_combo.setCurrentIndex(dialog._speed_combo.findData(0.8))
+
+    dialog._test_voice_btn.click()
+
+    worker = _FakeSpeechWorker.created[0]
+    text, api_key, _started, config = worker.args
+    assert text and api_key is None and config.read_aloud_speed == 0.8
+    assert dialog._test_voice_btn.text() == "Stop"
+    kr.get_password.assert_not_called()  # no stored key: nothing to read
+
+    dialog._test_voice_btn.click()
+    assert worker.stopped and len(_FakeSpeechWorker.created) == 1
+    worker.running = False
+    worker.finished.emit()
+    assert dialog._test_voice_btn.text() == "Test voice"
+    assert saved == []
+
+
+def test_windows_settings_keep_read_aloud_defaults(monkeypatch, dialog_factory) -> None:
+    monkeypatch.setattr("spkup.settings_dialog.is_macos", lambda *a, **k: False)
+    listed = []
+    monkeypatch.setattr("spkup.settings_dialog.list_system_voices", lambda: listed.append(True))
+    dialog, _ = dialog_factory(AppConfig())
+    saved: list[AppConfig] = []
+    dialog.settings_saved.connect(saved.append)
+
+    dialog._on_save()
+
+    assert not hasattr(dialog, "_speed_combo") and listed == []
+    assert saved[0].read_aloud_system_voice == "Luciana (Enhanced)"
+    assert saved[0].read_aloud_speed == 1.0

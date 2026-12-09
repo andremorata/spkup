@@ -216,3 +216,19 @@ def test_mutable_defaults_are_not_shared() -> None:
     a.vocabulary.append("x")
 
     assert b.vocabulary == []
+
+
+def test_load_old_config_without_read_aloud_voice_fields(tmp_path, monkeypatch) -> None:
+    cfg_dir = tmp_path / "spkup"
+    cfg_dir.mkdir()
+    cfg_path = cfg_dir / "config.json"
+    cfg_path.write_text(json.dumps({"hotkey": "f9", "read_aloud_hotkey": "ctrl+alt+r"}))
+    monkeypatch.setattr("spkup.config.CONFIG_DIR", cfg_dir)
+    monkeypatch.setattr("spkup.config.CONFIG_PATH", cfg_path)
+
+    loaded = load()
+
+    assert loaded.read_aloud_elevenlabs_voice_id == "KHmfNHtEjHhLK9eER20w"
+    assert loaded.read_aloud_elevenlabs_voice_name == "Fernanda"
+    assert loaded.read_aloud_system_voice == "Luciana (Enhanced)"
+    assert loaded.read_aloud_speed == 1.0

@@ -6,6 +6,11 @@ and the source `__version__`.
 
 ## [Unreleased]
 
+## [0.7.0] — 2026-12-09
+
+### Added
+- Settings → Read Aloud: choose the ElevenLabs voice, the system voice and the reading speed, and test them with **Test voice**. Fernanda and Luciana (Enhanced) stay the defaults. The ElevenLabs voice list loads only when you open it, so opening Settings still never reads the key.
+
 ## [0.6.0] — 2026-12-09
 
 ### Added

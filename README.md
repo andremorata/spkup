@@ -91,8 +91,9 @@ spkup sends the transcript to the service configured in **Base URL**. If the ser
 Select text in any app and press `ctrl+shift+r`. Press it again, or Esc, to stop. Change the shortcut in **Settings → Read Aloud**; a new shortcut takes effect after a restart.
 
 - spkup reads the selection through the Accessibility API. Apps that do not expose it (Chrome, Electron apps, terminals) get a simulated Cmd+C, and spkup puts your previous clipboard back. Clipboard managers may still record that copy.
-- With an ElevenLabs API key, the Fernanda voice reads it, streamed so it starts before the whole audio arrives. **The selected text leaves your machine.** The key lives in the macOS Keychain, never in `config.json` or the logs.
-- Without a key, or offline, the system voice Luciana (Enhanced) reads it. Download it in System Settings → Accessibility → Spoken Content → System voice → Manage Voices; without it, the default voice reads.
+- With an ElevenLabs API key, an ElevenLabs voice reads it (Fernanda by default), streamed so it starts before the whole audio arrives. **The selected text leaves your machine.** The key lives in the macOS Keychain, never in `config.json` or the logs.
+- Without a key, or offline, the system voice reads it (Luciana (Enhanced) by default). Download voices in System Settings → Accessibility → Spoken Content → System voice → Manage Voices; if the chosen voice is missing, the default voice reads.
+- **Settings → Read Aloud** picks the ElevenLabs voice, the system voice and the speed (0.7× to 1.2×, for both voices), and **Test voice** reads a short sentence with those choices. The ElevenLabs list is fetched from your account only when you open it. There is no pitch setting, because ElevenLabs does not offer one.
 - Needs the Accessibility permission (System Settings → Privacy & Security → Accessibility).
 
 ---

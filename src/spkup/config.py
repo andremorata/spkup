@@ -37,6 +37,12 @@ class AppConfig:
     # macOS: paste the dictation into the focused app (needs Accessibility).
     auto_paste: bool = True
     read_aloud_hotkey: str = "ctrl+shift+r"
+    read_aloud_elevenlabs_voice_id: str = "KHmfNHtEjHhLK9eER20w"  # Fernanda, pt-BR
+    # Shown in Settings so the voice list is fetched only when the user opens the picker.
+    read_aloud_elevenlabs_voice_name: str = "Fernanda"
+    read_aloud_system_voice: str = "Luciana (Enhanced)"
+    # 1.0 sends no speed, as before; ElevenLabs accepts 0.7 to 1.2.
+    read_aloud_speed: float = 1.0
 
 
 CONFIG_DIR = user_config_dir()

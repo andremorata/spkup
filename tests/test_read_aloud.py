@@ -1,3 +1,4 @@
+import io
 import json
 import sys
 import types
@@ -7,6 +8,7 @@ import pytest
 from PyQt6.QtWidgets import QApplication
 
 from spkup import read_aloud
+from spkup.config import AppConfig
 from spkup.read_aloud import ReadAloud, _SpeechWorker, parse_key_combo
 
 _qapp: QApplication = QApplication.instance() or QApplication(sys.argv[:1])  # type: ignore[assignment]
@@ -308,3 +310,127 @@ def test_dictation_written_before_cmd_c_is_what_gets_restored(copy_flow, monkeyp
     f.c._poll_copy()
 
     assert f.spoken == ["selected"] and f.board.text == "dictated text"
+
+
+def test_custom_system_voice_and_speed_map_to_say_rate(say_calls):
+    config = AppConfig(read_aloud_system_voice="Eddy (Portuguese (Brazil))", read_aloud_speed=1.2)
+
+    _SpeechWorker("Olá", None, 0.0, config).run()
+
+    assert [args for args, _ in say_calls] == [
+        ["say", "-v", "Eddy (Portuguese (Brazil))", "-r", "210"]
+    ]
+
+
+def test_speed_out_of_range_is_clamped_for_say(say_calls):
+    say_calls.enhanced_missing = True
+    _SpeechWorker("Olá", None, 0.0, AppConfig(read_aloud_speed=0.2)).run()
+
+    # 175 wpm x 0.7; the fallback to the default voice keeps the rate.
+    assert [args for args, _ in say_calls] == [
+        ["say", "-v", "Luciana (Enhanced)", "-r", "122"],
+        ["say", "-r", "122"],
+    ]
+
+
+def test_elevenlabs_uses_configured_voice_and_speed(monkeypatch, say_calls):
+    seen = {}
+
+    def _urlopen(request, timeout):
+        seen["url"] = request.full_url
+        seen["body"] = json.loads(request.data)
+        return _FakeResponse([b"\x01\x02"])
+
+    monkeypatch.setattr(read_aloud.urllib.request, "urlopen", _urlopen)
+    monkeypatch.setattr("sounddevice.RawOutputStream", _FakeOutputStream)
+    config = AppConfig(read_aloud_elevenlabs_voice_id="abc/123", read_aloud_speed=5.0)
+
+    _SpeechWorker("Olá", "secret-key", 0.0, config).run()
+
+    assert "/text-to-speech/abc%2F123/stream?" in seen["url"]
+    assert seen["body"]["voice_settings"] == {"speed": 1.2}
+    assert say_calls == []
+
+
+_SAY_LIST = """\
+Albert              en_US    # Hello! My name is Albert.
+Eddy (Portuguese (Brazil)) pt_BR    # Olá, meu nome é Eddy.
+Joana               pt_PT    # Olá! Chamo-me Joana.
+Luciana (Portuguese (Brazil)) pt_BR    # Olá, meu nome é Luciana.
+Luciana (Portuguese (Brazil)) pt_BR    # Olá, meu nome é Luciana.
+Luciana (Enhanced)  pt_BR    # Olá, meu nome é Luciana.
+"""
+
+
+def test_list_system_voices_keeps_unique_pt_br_names(monkeypatch):
+    monkeypatch.setattr(
+        read_aloud.subprocess, "run", lambda *a, **k: types.SimpleNamespace(stdout=_SAY_LIST)
+    )
+
+    assert read_aloud.list_system_voices() == [
+        "Eddy (Portuguese (Brazil))",
+        "Luciana (Portuguese (Brazil))",
+        "Luciana (Enhanced)",
+    ]
+
+
+def test_list_system_voices_returns_empty_when_say_is_missing(monkeypatch):
+    def _missing(*a, **k):
+        raise FileNotFoundError("say")
+
+    monkeypatch.setattr(read_aloud.subprocess, "run", _missing)
+
+    assert read_aloud.list_system_voices() == []
+
+
+def test_list_elevenlabs_voices_parses_account_voices(monkeypatch):
+    seen = {}
+
+    def _urlopen(request, timeout):
+        seen["url"] = request.full_url
+        seen["key"] = request.get_header("Xi-api-key")
+        return io.BytesIO(
+            json.dumps({"voices": [{"voice_id": "v1", "name": "Ana", "category": "premade"}]})
+            .encode()
+        )
+
+    monkeypatch.setattr(read_aloud.urllib.request, "urlopen", _urlopen)
+
+    assert read_aloud.list_elevenlabs_voices("k") == [("v1", "Ana")]
+    assert seen == {"url": "https://api.elevenlabs.io/v1/voices", "key": "k"}
+
+
+def test_voice_list_worker_reports_failure(monkeypatch):
+    def _fail(api_key):
+        raise urllib.error.HTTPError("u", 401, "Unauthorized", {}, None)
+
+    monkeypatch.setattr(read_aloud, "list_elevenlabs_voices", _fail)
+    worker = read_aloud.VoiceListWorker("bad-key")
+    failures, loaded = [], []
+    worker.failed.connect(failures.append)
+    worker.loaded.connect(loaded.append)
+
+    worker.run()
+
+    assert loaded == [] and failures == ["HTTP Error 401: Unauthorized"]
+
+
+def test_reading_uses_the_config_set_after_save(monkeypatch):
+    workers = []
+    monkeypatch.setattr(read_aloud, "get_secret", lambda *a: None)
+    monkeypatch.setattr(
+        read_aloud, "_SpeechWorker", lambda *args: workers.append(args) or _FakeWorker()
+    )
+    controller = ReadAloud("ctrl+shift+r", AppConfig())
+    controller.config = AppConfig(read_aloud_speed=0.8)
+
+    controller._speak("texto")
+
+    assert workers[0][3].read_aloud_speed == 0.8
+
+
+class _FakeWorker:
+    notice = types.SimpleNamespace(connect=lambda slot: None)
+
+    def start(self):
+        pass

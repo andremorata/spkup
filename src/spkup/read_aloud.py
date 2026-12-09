@@ -8,23 +8,27 @@ Shortcut: an NSEvent global key-down monitor, not another pynput listener. It ru
 the main thread, and a second pynput listener starting next to the dictation one
 crashes the process (both threads call the keyboard-layout API off the main thread).
 
-Voice: ElevenLabs "Fernanda" streamed as raw PCM into a sounddevice output
-stream, so playback starts with the first chunk. Without an API key, or when the
-request fails before any audio plays, the system voice reads it through `say`.
+Voice: the ElevenLabs voice from the config (Fernanda by default) streamed as raw PCM
+into a sounddevice output stream, so playback starts with the first chunk. Without an
+API key, or when the request fails before any audio plays, the configured system voice
+reads it through `say`. One speed setting drives both.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import re
 import subprocess
 import threading
 import time
+import urllib.parse
 import urllib.request
 
 from PyQt6.QtCore import QObject, QThread, QTimer, pyqtSignal
 
 from spkup.accessibility import is_accessibility_trusted, request_accessibility_trust
+from spkup.config import AppConfig
 from spkup.hotkey import _MACOS_ANSI_VK, parse_hotkey
 from spkup.keychain import get_secret
 
@@ -32,16 +36,20 @@ _log = logging.getLogger(__name__)
 
 KEYRING_SERVICE = "spkup"
 KEYRING_USERNAME = "elevenlabs-api-key"
-ELEVENLABS_VOICE_ID = "KHmfNHtEjHhLK9eER20w"  # Fernanda, pt-BR
 # Flash v2.5: ~75 ms model latency and it accepts language_code, so no accent prompt is needed.
 ELEVENLABS_MODEL = "eleven_flash_v2_5"
-ELEVENLABS_URL = (
-    f"https://api.elevenlabs.io/v1/text-to-speech/{ELEVENLABS_VOICE_ID}/stream"
-    "?output_format=pcm_24000"
-)
+ELEVENLABS_API = "https://api.elevenlabs.io/v1"
 SAMPLE_RATE = 24000
 REQUEST_TIMEOUT_SECONDS = 10
-SYSTEM_VOICE = "Luciana (Enhanced)"
+# ElevenLabs rejects voice_settings.speed outside this range.
+SPEED_MIN, SPEED_MAX = 0.7, 1.2
+# shortcut: `say` has no relative speed, so the speed scales a fixed base rate; voices whose
+# own default differs from 175 wpm shift a little. Upgrade by reading the voice's rate via AppKit.
+SAY_BASE_RATE_WPM = 175
+SYSTEM_VOICE_LOCALE = "pt_BR"
+TEST_PHRASE = "Olá! Esta é a voz que vai ler o texto selecionado."
+# `say -v ?` line: name (may hold spaces and parentheses), locale, "# sample".
+_SAY_VOICE_LINE = re.compile(r"^(.+?)\s+([a-z]{2,3}_[A-Za-z0-9]+)\s+#")
 
 COPY_POLL_MS = 20
 MODIFIER_RELEASE_TIMEOUT_S = 1.0
@@ -87,6 +95,53 @@ def selected_text_via_accessibility() -> str:
     except Exception:
         _log.exception("Accessibility selection lookup failed")
         return ""
+
+
+def _speed(config: AppConfig) -> float:
+    return min(max(float(config.read_aloud_speed), SPEED_MIN), SPEED_MAX)
+
+
+def list_system_voices(locale: str = SYSTEM_VOICE_LOCALE) -> list[str]:
+    """Names of the installed `say` voices for a locale, or [] when `say` fails."""
+    try:
+        output = subprocess.run(
+            ["say", "-v", "?"], capture_output=True, text=True, timeout=5, check=True
+        ).stdout
+    except Exception as exc:
+        _log.warning("Could not list the system voices: %s", exc)
+        return []
+    names: list[str] = []
+    for line in output.splitlines():
+        match = _SAY_VOICE_LINE.match(line)
+        if match and match.group(2) == locale and match.group(1) not in names:
+            names.append(match.group(1))
+    return names
+
+
+def list_elevenlabs_voices(api_key: str) -> list[tuple[str, str]]:
+    """(voice_id, name) of every voice in the ElevenLabs account."""
+    request = urllib.request.Request(f"{ELEVENLABS_API}/voices", headers={"xi-api-key": api_key})
+    with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
+        voices = json.load(response)["voices"]
+    return [(voice["voice_id"], voice["name"]) for voice in voices]
+
+
+class VoiceListWorker(QThread):
+    """Fetches the ElevenLabs voice list off the Qt main thread."""
+
+    loaded = pyqtSignal(list)  # [(voice_id, name)]
+    failed = pyqtSignal(str)
+
+    def __init__(self, api_key: str) -> None:
+        super().__init__()
+        self._api_key = api_key
+
+    def run(self) -> None:
+        try:
+            self.loaded.emit(list_elevenlabs_voices(self._api_key))
+        except Exception as exc:
+            _log.warning("Could not list ElevenLabs voices: %s", exc)
+            self.failed.emit(str(exc))
 
 
 def parse_key_combo(hotkey: str) -> tuple[int, int] | None:
@@ -161,11 +216,14 @@ def _restore_pasteboard(pasteboard, snapshot: list[dict]) -> None:
 class _SpeechWorker(QThread):
     notice = pyqtSignal(str)
 
-    def __init__(self, text: str, api_key: str | None, started_at: float) -> None:
+    def __init__(
+        self, text: str, api_key: str | None, started_at: float, config: AppConfig | None = None
+    ) -> None:
         super().__init__()
         self._text = text
         self._api_key = api_key
         self._started_at = started_at
+        self._config = config or AppConfig()
         self._stopped = threading.Event()
         self._process: subprocess.Popen | None = None
         self._response = None
@@ -198,11 +256,14 @@ class _SpeechWorker(QThread):
     def _speak_elevenlabs(self) -> None:
         import sounddevice as sd
 
+        voice_id = urllib.parse.quote(self._config.read_aloud_elevenlabs_voice_id, safe="")
+        body: dict = {"text": self._text, "model_id": ELEVENLABS_MODEL, "language_code": "pt"}
+        speed = _speed(self._config)
+        if speed != 1.0:
+            body["voice_settings"] = {"speed": speed}
         request = urllib.request.Request(
-            ELEVENLABS_URL,
-            data=json.dumps(
-                {"text": self._text, "model_id": ELEVENLABS_MODEL, "language_code": "pt"}
-            ).encode("utf-8"),
+            f"{ELEVENLABS_API}/text-to-speech/{voice_id}/stream?output_format=pcm_24000",
+            data=json.dumps(body).encode("utf-8"),
             headers={"xi-api-key": self._api_key or "", "Content-Type": "application/json"},
         )
         with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
@@ -219,7 +280,7 @@ class _SpeechWorker(QThread):
                 )
                 pending = b""
                 chunk = first
-                # A failure from here on must not fall back: the user already hears Fernanda.
+                # A failure from here on must not fall back: the user already hears the voice.
                 try:
                     while chunk and not self._stopped.is_set():
                         pending += chunk
@@ -235,8 +296,11 @@ class _SpeechWorker(QThread):
                     out.abort()
 
     def _speak_system(self) -> None:
-        for voice_args in (["-v", SYSTEM_VOICE], []):
-            process = subprocess.Popen(["say", *voice_args], stdin=subprocess.PIPE)
+        voice = self._config.read_aloud_system_voice
+        speed = _speed(self._config)
+        rate_args = [] if speed == 1.0 else ["-r", str(round(SAY_BASE_RATE_WPM * speed))]
+        for voice_args in (["-v", voice], []) if voice else ([],):
+            process = subprocess.Popen(["say", *voice_args, *rate_args], stdin=subprocess.PIPE)
             self._process = process
             if self._stopped.is_set():
                 process.terminate()
@@ -248,8 +312,8 @@ class _SpeechWorker(QThread):
             process.communicate(self._text.encode("utf-8"))
             if process.returncode == 0 or self._stopped.is_set():
                 return
-            # Luciana (Enhanced) is a separate download; fall back to the default voice.
-            _log.warning("say -v %r failed (exit %s)", SYSTEM_VOICE, process.returncode)
+            # Enhanced voices are a separate download; fall back to the default voice.
+            _log.warning("say -v %r failed (exit %s)", voice, process.returncode)
 
 
 class ReadAloud(QObject):
@@ -257,8 +321,10 @@ class ReadAloud(QObject):
 
     notice = pyqtSignal(str)
 
-    def __init__(self, hotkey: str) -> None:
+    def __init__(self, hotkey: str, config: AppConfig | None = None) -> None:
         super().__init__()
+        # Voice and speed come from here at each reading, so saved Settings apply at once.
+        self.config = config or AppConfig()
         self._hotkey = parse_key_combo(hotkey)
         if self._hotkey is None:
             _log.warning("Read-aloud shortcut %r has no macOS key code; disabled", hotkey)
@@ -402,6 +468,6 @@ class ReadAloud(QObject):
         except Exception as exc:
             _log.warning("Could not read the ElevenLabs key from the keychain: %s", exc)
             api_key = None
-        self._worker = _SpeechWorker(text, api_key, self._started_at)
+        self._worker = _SpeechWorker(text, api_key, self._started_at, self.config)
         self._worker.notice.connect(self.notice)
         self._worker.start()
