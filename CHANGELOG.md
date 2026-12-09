@@ -6,6 +6,15 @@ and the source `__version__`.
 
 ## [Unreleased]
 
+## [0.6.0] — 2026-12-09
+
+### Added
+- macOS: Mute playback while recording. spkup mutes the output and pauses Apple Music or Spotify only when the app is running and confirms a track is playing. It resumes only the same track if it remains paused. Browser audio and other apps are muted only; the browser keeps playing and may advance to another tab. If the output device is unplugged mid-recording, the paused track still resumes and the next dictation mutes the new output.
+
+### Changed
+- Playback is unmuted as soon as capture ends, including at the recording time limit, before transcription starts.
+- Settings → AI Cleanup now calls the authenticated connection OpenAI Compatible API and explains that remote services receive the transcript at the configured Base URL.
+
 ## [0.5.1] — 2026-12-02
 
 ### Fixed

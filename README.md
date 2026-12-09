@@ -7,10 +7,11 @@ Push-to-talk speech-to-text for Windows and Apple Silicon macOS. Hold a hotkey o
 - Local Whisper inference: [faster-whisper](https://github.com/SYSTRAN/faster-whisper) on Windows, [mlx-whisper](https://github.com/ml-explore/mlx-examples/tree/main/whisper) on the Apple Silicon GPU. No cloud, no API key
 - Mixed Portuguese + English support (auto-detect)
 - Custom vocabulary and whole-word replacements for names Whisper gets wrong
-- Optional LLM clean-up of the transcript, local (Ollama, LM Studio) or OpenAI
+- Optional LLM clean-up with a local server (Ollama, LM Studio) or an authenticated OpenAI-compatible API
 - Small floating pill above the text cursor (macOS) with a calm waveform that swells with your voice and a red recording dot. Hover it for the elapsed time, cancel (Esc) and finish (↵ or your hotkey). It then shows Transcribing, Polishing and Pasted / Copied
 - Fast: Whisper and the local LLM load while you speak, and dictations under 15 words skip the LLM. About 0.2 s from release to text for a short phrase and 1.7 s for 30 s of speech with AI Cleanup on (M5 Max, `medium`, `gemma4:e4b`)
 - Lives in the system tray; zero friction
+- Optional quiet while you dictate (Settings → General → Mute playback while recording). It restores the output mute state before transcription. On macOS it can pause Apple Music or Spotify only when that running app confirms a track is playing; it resumes only that same track if it remains paused. Browser audio and other apps are muted only. A browser keeps playing and may advance to another tab
 - Start on login: Settings → General, or the tray menu. On macOS spkup appears under System Settings → General → Login Items. macOS needs the packaged app; a source run cannot register itself
 - Startup update checks against GitHub Releases, enabled by default and confirm-before-apply
 
@@ -78,8 +79,10 @@ Open **Settings → Vocabulary** for the vocabulary and replacements, and **Sett
 - **Replacements**: one `from -> to` rule per line (`temple base -> Tempobase`). They ignore case, match whole words only, and run last.
 - **Post-process with an LLM** (off by default): sends the transcript to a chat model that fixes errors, punctuation and casing, keeps the language, and follows your instructions. If the call fails or takes more than 20 s, the raw text goes to the clipboard and a notification shows the reason.
   - **Thinking / reasoning effort**: sent as `reasoning_effort`. **Off** is the default and the fastest: `gemma4:e4b` runs about 5x faster without thinking. Not every model accepts this field. If yours rejects it, the notification shows the server's error; pick **Model default** to send nothing.
-  - **Local**: any OpenAI-compatible server. With [Ollama](https://ollama.com), run `ollama pull gemma4:e4b` and keep the default base URL `http://localhost:11434/v1`. Nothing leaves your machine.
-  - **OpenAI**: base URL `https://api.openai.com/v1`, your model and API key. **The transcribed text leaves your machine.** The key is stored in the macOS Keychain or the Windows Credential Manager, never in `config.json` or the logs. Leave the field blank to keep the stored key.
+  - **Local**: an OpenAI-compatible server without an API key. With [Ollama](https://ollama.com), run `ollama pull gemma4:e4b` and keep the default base URL `http://localhost:11434/v1`.
+  - **OpenAI Compatible API**: enter the service's Base URL, model and API key. The default Base URL is `https://api.openai.com/v1`. The key is stored in the macOS Keychain or the Windows Credential Manager, never in `config.json` or the logs. Leave the field blank to keep the stored key.
+
+spkup sends the transcript to the service configured in **Base URL**. If the service is remote, the transcript leaves your device.
 
 ---
 

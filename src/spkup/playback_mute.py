@@ -1,17 +1,18 @@
 from __future__ import annotations
 
+import functools
 import logging
 import sys
 from typing import Any, Protocol
 
-from spkup.platform_support import supports_playback_mute
+from spkup.platform_support import is_macos, supports_playback_mute
 
 _log = logging.getLogger(__name__)
 
 
 class PlaybackMuteBackend(Protocol):
-    def get_mute(self) -> bool:
-        """Return the current mute state for the default playback endpoint."""
+    def get_mute(self) -> bool | None:
+        """Return the current mute state for the playback endpoint, or None once it is gone."""
         ...
 
     def set_mute(self, muted: bool) -> None:
@@ -20,26 +21,40 @@ class PlaybackMuteBackend(Protocol):
 
 
 class PlaybackMuteController:
-    """Snapshot and restore playback mute state for a recording session."""
+    """Snapshot and restore playback mute state for a recording session.
 
-    def __init__(self, backend: PlaybackMuteBackend | None = None) -> None:
+    On macOS it also pauses media players that report playing, before muting,
+    and resumes them after the mute is restored.
+    """
+
+    def __init__(self, backend: PlaybackMuteBackend | None = None, media: Any = None) -> None:
         self._backend = backend if backend is not None else _create_default_backend()
+        # Media control drives real apps, so an injected backend gets none unless passed.
+        self._media = media if media is not None or backend is not None else _create_default_media()
         self._snapshot_muted: bool | None = None
         self._changed_mute = False
+        self._paused_media: list[tuple[str, str]] = []
 
     @property
     def restore_pending(self) -> bool:
-        return self._snapshot_muted is not None
+        return self._snapshot_muted is not None or bool(self._paused_media)
 
     def mute_for_recording(self) -> bool:
-        """Snapshot the current state and mute playback for the active session."""
-        if self._snapshot_muted is not None:
+        """Pause playing media, then snapshot the current state and mute playback."""
+        if self.restore_pending:
             return True
+
+        if self._media is not None:
+            self._paused_media = self._media.pause_playing()
 
         if self._backend is None:
             return False
 
         try:
+            # The macOS backend pins one output device per session; start a new one.
+            begin_session = getattr(self._backend, "begin_session", None)
+            if begin_session is not None:
+                begin_session()
             current_muted = self._backend.get_mute()
             self._snapshot_muted = current_muted
             self._changed_mute = False
@@ -56,7 +71,14 @@ class PlaybackMuteController:
             return False
 
     def restore(self) -> bool:
-        """Restore the pre-recording mute state if this controller changed it."""
+        """Restore the pre-recording mute state, then resume the media this session paused."""
+        restored = self._restore_mute()
+        if self._snapshot_muted is None and self._paused_media:
+            paused, self._paused_media = self._paused_media, []
+            self._media.resume(paused)
+        return restored
+
+    def _restore_mute(self) -> bool:
         if self._snapshot_muted is None:
             return False
 
@@ -67,7 +89,12 @@ class PlaybackMuteController:
 
         try:
             if self._changed_mute:
-                self._backend.set_mute(self._snapshot_muted)
+                # Restore only while the endpoint still has the state we applied.
+                current_muted = self._backend.get_mute()
+                if current_muted is True:
+                    self._backend.set_mute(self._snapshot_muted)
+                elif current_muted is not None:
+                    _log.info("Playback mute changed during recording; preserving current state")
 
             self._snapshot_muted = None
             self._changed_mute = False
@@ -83,7 +110,185 @@ class PlaybackMuteController:
 def _create_default_backend() -> PlaybackMuteBackend | None:
     if not supports_playback_mute():
         return None
-    return WindowsPlaybackMuteBackend()
+    return MacPlaybackMuteBackend() if is_macos() else WindowsPlaybackMuteBackend()
+
+
+def _create_default_media() -> MacMediaPauser | None:
+    return MacMediaPauser() if is_macos() else None
+
+
+# --- macOS --------------------------------------------------------------------
+
+_AUDIO_SYSTEM_OBJECT = 1
+# kAudioHardwareBadObjectError: the AudioObjectID no longer exists (device removed).
+_BAD_OBJECT = int.from_bytes(b"!obj", "big")
+
+
+@functools.cache
+def _core_audio() -> Any:
+    import ctypes
+    from ctypes.util import find_library
+
+    return ctypes.CDLL(find_library("CoreAudio"))
+
+
+def _core_audio_u32(object_id: int, selector: str, scope: str, value: int | None = None) -> int:
+    """Read, or write when *value* is given, a UInt32 CoreAudio property on the main element."""
+    import ctypes
+
+    class Address(ctypes.Structure):
+        _fields_ = [
+            ("selector", ctypes.c_uint32),
+            ("scope", ctypes.c_uint32),
+            ("element", ctypes.c_uint32),
+        ]
+
+    def fourcc(code: str) -> int:
+        return int.from_bytes(code.encode("ascii"), "big")
+
+    address = Address(fourcc(selector), fourcc(scope), 0)
+    data = ctypes.c_uint32(value or 0)
+    size = ctypes.c_uint32(ctypes.sizeof(data))
+    obj = ctypes.c_uint32(object_id)
+    if value is None:
+        status = _core_audio().AudioObjectGetPropertyData(
+            obj, ctypes.byref(address), ctypes.c_uint32(0), None, ctypes.byref(size), ctypes.byref(data)
+        )
+    else:
+        status = _core_audio().AudioObjectSetPropertyData(
+            obj, ctypes.byref(address), ctypes.c_uint32(0), None, size, ctypes.byref(data)
+        )
+    if status != 0:
+        raise OSError(status, f"CoreAudio {selector!r} on object {object_id} failed with status {status}")
+    return data.value
+
+
+class MacPlaybackMuteBackend:
+    """CoreAudio mute for the default output device.
+
+    The first get_mute after begin_session picks the device for the session;
+    later calls keep using that device even if the default output changes
+    mid-recording. A removed device reads as None, so restore has nothing to do.
+    """
+
+    def __init__(self) -> None:
+        self._device: int | None = None
+
+    def begin_session(self) -> None:
+        self._device = None
+
+    def get_mute(self) -> bool | None:
+        if self._device is None:
+            self._device = _core_audio_u32(_AUDIO_SYSTEM_OBJECT, "dOut", "glob")
+        try:
+            return bool(_core_audio_u32(self._device, "mute", "outp"))
+        except OSError as exc:
+            if exc.errno != _BAD_OBJECT:
+                raise
+            _log.info("Output device %s is gone; nothing to restore", self._device)
+            return None
+
+    def set_mute(self, muted: bool) -> None:
+        if self._device is None:
+            raise OSError("No output device snapshot; get_mute must run first")
+        if not self._device_alive():
+            _log.info("Output device %s is gone; nothing to restore", self._device)
+            return
+        _core_audio_u32(self._device, "mute", "outp", int(muted))
+
+    def _device_alive(self) -> bool:
+        try:
+            return bool(_core_audio_u32(self._device, "livn", "glob"))
+        except OSError as exc:
+            # Only a removed device counts as gone; other errors keep the restore pending.
+            if exc.errno != _BAD_OBJECT:
+                raise
+            return False
+
+
+# Players whose scripting dictionary exposes player state, a stable track id,
+# pause and play. Browsers expose neither per-tab playback state nor media
+# identity through a public API, so browser audio is only muted.
+_MEDIA_PLAYERS = {
+    "com.apple.Music": "persistent ID of current track",
+    "com.spotify.client": "id of current track",
+}
+
+
+def _quote_applescript(value: str) -> str:
+    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def _player_script(bundle_id: str, body: str) -> str:
+    # The in-script running check keeps a player that quit a moment ago from relaunching.
+    return f"""
+if application id "{bundle_id}" is running then
+    tell application id "{bundle_id}"
+        with timeout of 2 seconds
+            {body}
+        end timeout
+    end tell
+end if
+return ""
+"""
+
+
+def _run_applescript(source: str) -> str:
+    from Foundation import NSAppleScript
+
+    result, error = NSAppleScript.alloc().initWithSource_(source).executeAndReturnError_(None)
+    if result is None:
+        raise OSError(f"AppleScript failed: {error}")
+    return result.stringValue() or ""
+
+
+def _app_running(bundle_id: str) -> bool:
+    from AppKit import NSRunningApplication
+
+    return len(NSRunningApplication.runningApplicationsWithBundleIdentifier_(bundle_id)) > 0
+
+
+class MacMediaPauser:
+    """Pause players that report playing; resume only the same track, only if still paused."""
+
+    def pause_playing(self) -> list[tuple[str, str]]:
+        paused: list[tuple[str, str]] = []
+        for bundle_id, track_id in _MEDIA_PLAYERS.items():
+            body = (
+                f"if player state is playing then\n"
+                f"set pausedTrack to {track_id}\n"
+                f"pause\n"
+                f"return pausedTrack\n"
+                f"end if"
+            )
+            try:
+                # Never compile a script for a player that is not running: that could
+                # launch it, or ask where it is when it is not installed.
+                if not _app_running(bundle_id):
+                    continue
+                paused_track = _run_applescript(_player_script(bundle_id, body))
+            except Exception:
+                _log.warning("Could not pause %s; relying on mute only", bundle_id, exc_info=True)
+                continue
+            if paused_track:
+                _log.info("Paused %s for recording", bundle_id)
+                paused.append((bundle_id, paused_track))
+        return paused
+
+    def resume(self, paused: list[tuple[str, str]]) -> None:
+        for bundle_id, paused_track in paused:
+            track_id = _MEDIA_PLAYERS[bundle_id]
+            body = (
+                f"if player state is paused and ({track_id}) is "
+                f"{_quote_applescript(paused_track)} then play"
+            )
+            try:
+                _run_applescript(_player_script(bundle_id, body))
+            except Exception:
+                _log.warning("Could not resume %s", bundle_id, exc_info=True)
+
+
+# --- Windows ------------------------------------------------------------------
 
 
 if sys.platform == "win32":

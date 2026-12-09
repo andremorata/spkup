@@ -40,7 +40,8 @@ flowchart TD
     App -- add/list/delete --> RH[TranscriptionHistory\nsession memory]
     App -- set_entries/show --> HW[TranscriptionHistoryWindow\nnon-modal QDialog]
     App -- mute / restore --> PM[PlaybackMuteController\nrecording session state]
-    PM -- get_mute / set_mute --> PB[WindowsPlaybackMuteBackend\nctypes Core Audio\nWindows only]
+    PM -- get_mute / set_mute --> PB[Windows/MacPlaybackMuteBackend\nctypes Core Audio]
+    PM -- pause / resume --> MP[MacMediaPauser\nApple Events to Music, Spotify\nmacOS only]
     App -- setText --> CB[Clipboard\nQApplication]
     HW -- copy selected --> CB
     App -- show_state --> OV[OverlayWidget\nframeless QWidget]
@@ -74,8 +75,10 @@ flowchart TD
 | `transcription_history.py` | `TranscriptionHistory` | Session-scoped in-memory store of the last 5 completed transcriptions |
 | `transcription_history.py` | `TranscriptionHistoryEntry` | Immutable history item with stable session-local id and text |
 | `transcription_history_window.py` | `TranscriptionHistoryWindow` | Non-modal recent-history window; previews entries and emits copy/delete requests |
-| `playback_mute.py` | `PlaybackMuteController` | Snapshots and restores the default playback mute state around a recording session |
+| `playback_mute.py` | `PlaybackMuteController` | Snapshots the output mute state, applies mute only when needed, and restores only if the endpoint still has the state spkup applied; abrupt termination can still leave output muted |
 | `playback_mute.py` | `WindowsPlaybackMuteBackend` | Windows-only Core Audio mute backend for the default playback endpoint via `ctypes` |
+| `playback_mute.py` | `MacPlaybackMuteBackend` | macOS CoreAudio mute via `ctypes` on the default output device read at the start of each session; restore writes to that same device even if the default changed, and does not restore if it no longer reports the mute state applied by spkup. A removed device (`kAudioHardwareBadObjectError`) ends the session with nothing to restore, so paused media resumes; any other CoreAudio error keeps the restore pending |
+| `playback_mute.py` | `MacMediaPauser` | macOS: through `NSAppleScript`, pauses Apple Music or Spotify only when the running app reports a playing track, saves its track id, and resumes only if still paused on that track. Browser audio is muted only; playback continues and may advance to another tab |
 | `accessibility.py` | functions | macOS-only Input Monitoring and Accessibility trust detection, native grant prompt, and System Settings deep links; treats other platforms as already trusted and no-ops |
 | `autostart.py` | functions | Start on login: HKCU Run key on Windows, `SMAppService.mainAppService` on macOS (packaged `.app` only). State is read from the system, never stored in `AppConfig`; the tray item rereads it each time the menu opens |
 | `update_checker.py` | `UpdateCheckWorker`, `select_available_update` | Non-blocking GitHub Releases lookup; semantic version comparison; platform ZIP asset selection |
@@ -105,9 +108,9 @@ Hotkey held
 Hotkey released
   → HotkeyListener.recording_stopped
     → App-level trigger suppression check (stop requests are always allowed while active)
-    → AudioRecorder.stop()
-    → PlaybackMuteController.restore()
-    → OverlayWidget.show_state(TRANSCRIBING)
+    → AudioRecorder.stop() → recording_finished(audio)   # also emitted at the safety cutoff
+      → App._on_recording_finished: PlaybackMuteController.restore() (unmute, then resume paused media)
+      → OverlayWidget.show_state(TRANSCRIBING) → Transcriber.transcribe(audio)
 
 Esc (macOS, Accessibility) or overlay ×
   → HotkeyListener.cancel_requested / OverlayWidget.cancel_requested
@@ -219,7 +222,7 @@ Startup update check
 | `compute_type` | `"int8"` | `"float16"`, `"int8"`, or `"float32"` |
 | `overlay_position` | `"bottom-center"` | `"bottom-center"`, `"bottom-right"`, `"bottom-left"`, `"top-center"`, `"top-right"`, `"top-left"` |
 | `max_recording_seconds` | `120` | Safety cutoff for `AudioRecorder`; also drives the live recording countdown shown in the overlay |
-| `mute_playback_while_recording` | `False` | Windows-only; hidden/disabled on macOS |
+| `mute_playback_while_recording` | `False` | Windows: mute the default endpoint. macOS: pause Apple Music/Spotify if playing, then mute the default output |
 | `check_updates_on_startup` | `True` | When enabled, startup checks GitHub Releases for a newer platform ZIP; frozen builds can install it after confirmation. Settings → About can always check on demand |
 | `vocabulary` | `[]` | Terms joined into Whisper's `initial_prompt` (both engines) and `hotwords` (faster-whisper), capped at 300 characters on whole terms so the 448-token window keeps room for the text. Empty → `None`, same as before. Also listed in the LLM prompt |
 | `replacements` | `{}` | `from → to` rules, case-insensitive, whole words; applied last |

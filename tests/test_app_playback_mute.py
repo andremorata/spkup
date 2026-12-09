@@ -22,6 +22,7 @@ from PyQt6.QtWidgets import QApplication
 from spkup.app import App
 from spkup.config import AppConfig
 from spkup.playback_mute import PlaybackMuteController
+from spkup.recorder import AudioRecorder
 
 # Ensure a QApplication exists for the Qt calls inside _on_recording_stopped
 # and _on_recording_error (specifically _make_tray_icon which creates a QPixmap).
@@ -145,6 +146,8 @@ def test_on_recording_stopped_restores_mute_on_normal_path() -> None:
     app, _ = _make_stub_app(mute_playback=True, recording_active=True, controller=ctrl)
 
     with patch("spkup.app.play_cue") as play_cue:
+        app._transcriber = MagicMock()
+        app._recorder.stop.side_effect = lambda: app._on_recording_finished([])
         app._on_recording_stopped()
 
     assert ctrl.restore_call_count == 1
@@ -178,6 +181,34 @@ def test_on_recording_stopped_noop_restore_when_already_cleared() -> None:
     app._on_recording_stopped()
 
     assert ctrl.restore_call_count == 0
+
+
+@pytest.mark.parametrize("by_limit", [False, True], ids=["manual", "safety-limit"])
+def test_capture_ends_before_audio_is_forwarded(monkeypatch, by_limit):
+    app, ctrl = _make_stub_app(mute_playback=True, recording_start_pending=True)
+    app._recorder = AudioRecorder()
+    app._recorder.recording_finished.connect(app._on_recording_finished)
+    stream = MagicMock()
+    app._transcriber = MagicMock()
+
+    def assert_restored(audio):
+        stream.close.assert_called_once()
+        assert ctrl.restore_call_count == 1
+        assert not app._recording_active
+        assert app._transcribing_active
+
+    app._transcriber.transcribe.side_effect = assert_restored
+    monkeypatch.setattr("spkup.recorder.sounddevice.InputStream", lambda **kwargs: stream)
+    monkeypatch.setattr("spkup.app.play_cue", MagicMock())
+    app._begin_recording_session()
+
+    if by_limit:
+        app._recorder._timer.timeout.emit()
+    else:
+        app._on_recording_stopped()
+    app._request_recording_stop("late hotkey release")
+
+    app._transcriber.transcribe.assert_called_once()
 
 
 # ---------------------------------------------------------------------------

@@ -155,11 +155,7 @@ class App(QObject):
         self._update_status: tuple[UpdateInfo | None, str] = (None, "Not checked yet")
         self._settings_dialog = None
 
-        # Recorder → transcription pipeline
-        # Duration capture runs first so _on_transcription_finished can judge
-        # whether an empty result followed a substantial recording.
-        self._recorder.recording_finished.connect(self._capture_recording_duration)
-        self._recorder.recording_finished.connect(self._transcriber.transcribe)
+        self._recorder.recording_finished.connect(self._on_recording_finished)
         self._recorder.recording_error.connect(self._on_recording_error)
 
         # Transcription outputs
@@ -341,7 +337,6 @@ class App(QObject):
             self._timeout_was_cuda_retry = False
             self._retry_action.setEnabled(False)
             old_transcriber = self._transcriber
-            self._recorder.recording_finished.disconnect(old_transcriber.transcribe)
             old_transcriber.transcription_finished.disconnect(
                 self._on_transcription_finished
             )
@@ -354,7 +349,6 @@ class App(QObject):
             )
 
             self._transcriber = Transcriber(new_config)
-            self._recorder.recording_finished.connect(self._transcriber.transcribe)
             self._transcriber.transcription_finished.connect(
                 self._on_transcription_finished
             )
@@ -830,32 +824,29 @@ class App(QObject):
             self._session_ready.emit()
 
     def _on_recording_stopped(self) -> None:
+        if self._recording_active:
+            self._recorder.stop()
+        else:
+            self._cancel_recording("early release")
+
+    def _on_recording_finished(self, audio) -> None:
+        if not self._recording_active:
+            return
         _log.debug("Recording stopped; transcribing")
         self._recording_stopped_at = time.monotonic()
+        self._recording_active = False
         self._listener.end_dictation()
         self._tray.setIcon(_make_tray_icon())
         self._stop_recording_countdown()
-
-        if self._recording_start_pending:
-            self._recording_start_pending = False
-            self._arm_start_trigger_suppression()
-            self._overlay.show_state(OverlayState.HIDDEN)
-            return
-
-        if not self._recording_active:
-            self._restore_playback_mute()
-            self._overlay.show_state(OverlayState.HIDDEN)
-            return
-
-        self._recording_active = False
-        self._recorder.stop()
         self._restore_playback_mute()
+        self._capture_recording_duration(audio)
         self._transcribing_active = True
         self._overlay.show_state(OverlayState.TRANSCRIBING)
         self._timeout_was_cuda_retry = False
         self._start_transcription_watchdog()
         self._arm_start_trigger_suppression()
         play_cue("transcribing")
+        self._transcriber.transcribe(audio)
 
     def _on_recording_error(self, msg: str) -> None:
         _log.error("Recording error: %s", msg)
@@ -1091,11 +1082,11 @@ class App(QObject):
         self._recording_active = False
         self._transcribing_active = False
         self._stop_recording_countdown()
-        self._recorder.stop()
+        self._recorder.stop(discard=True)
+        self._restore_playback_mute()
         transcriber = getattr(self, "_transcriber", None)
         if transcriber is not None:
             transcriber.cleanup_worker()
-        self._restore_playback_mute()
         listener = getattr(self, "_listener", None)
         if listener is not None:
             listener.stop()

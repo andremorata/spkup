@@ -102,5 +102,8 @@ app = BUNDLE(
         "NSMicrophoneUsageDescription": (
             "spkup records microphone audio while the push-to-talk trigger is active."
         ),
+        "NSAppleEventsUsageDescription": (
+            "spkup pauses Apple Music or Spotify while you dictate and resumes them afterwards."
+        ),
     },
 )

@@ -86,6 +86,8 @@ def test_recording_stop_clears_countdown_before_transcribing() -> None:
     app._start_transcription_watchdog = MagicMock()
     app._arm_start_trigger_suppression = MagicMock()
     app._stop_recording_countdown = MagicMock()
+    app._transcriber = MagicMock()
+    app._recorder.stop.side_effect = lambda: app._on_recording_finished([])
 
     app._on_recording_stopped()
 
