@@ -242,7 +242,7 @@ class App(QObject):
         # missing (always true after an update re-signs the app), and the slot uses the tray.
         self._read_aloud: ReadAloud | None = None
         if is_macos():
-            self._read_aloud = ReadAloud(self._config.read_aloud_hotkey)
+            self._read_aloud = ReadAloud(self._config.read_aloud_hotkey, self._config)
             self._read_aloud.notice.connect(self._on_read_aloud_notice)
             self._read_aloud.start()
 
@@ -289,6 +289,8 @@ class App(QObject):
     def _on_settings_saved(self, new_config: AppConfig) -> None:
         old = self._config
         self._config = new_config
+        if self._read_aloud is not None:
+            self._read_aloud.config = new_config  # voice and speed apply from the next reading
 
         _log.info(
             "Settings saved: model=%s device=%s hotkey=%s",

@@ -18,7 +18,7 @@ class _NoticeOnStart(QObject):
 
     notice = pyqtSignal(str)
 
-    def __init__(self, _hotkey: str) -> None:
+    def __init__(self, _hotkey: str, _config: AppConfig) -> None:
         super().__init__()
 
     def start(self) -> None:
