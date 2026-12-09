@@ -442,10 +442,12 @@ class SettingsDialog(QDialog):
         self._mute_playback_checkbox = QCheckBox()
         self._mute_playback_checkbox.setChecked(config.mute_playback_while_recording)
         mute_description = "Silence other audio while you speak."
+        if is_macos():
+            mute_description = "Pause Apple Music and Spotify, and silence other audio, while you speak."
         if not supports_playback_mute():
             self._mute_playback_checkbox.setChecked(False)
             self._mute_playback_checkbox.setEnabled(False)
-            mute_description = "Available on Windows only."
+            mute_description = "Available on Windows and macOS only."
             self._config.mute_playback_while_recording = False
         self._mute_playback_checkbox.toggled.connect(
             lambda checked: setattr(self._config, "mute_playback_while_recording", checked)
@@ -650,7 +652,7 @@ class SettingsDialog(QDialog):
         self._provider_combo = QComboBox()
         self._provider_combo.setFixedWidth(240)
         self._provider_combo.addItem("Local (Ollama, LM Studio)", "local")
-        self._provider_combo.addItem("OpenAI", "openai")
+        self._provider_combo.addItem("OpenAI Compatible API", "openai")
         self._provider_combo.setCurrentIndex(
             max(0, self._provider_combo.findData(config.post_processing_provider))
         )
@@ -658,7 +660,10 @@ class SettingsDialog(QDialog):
         self._provider_fields: dict[str, tuple[str, str, str]] = {}
         self._provider_combo.currentIndexChanged.connect(self._on_provider_changed)
 
-        self._privacy_note = QLabel("Your transcribed text is sent to OpenAI and leaves this Mac.")
+        self._privacy_note = QLabel(
+            "Your transcribed text is sent to the service configured in Base URL. "
+            "If the service is remote, the text leaves your device."
+        )
         self._privacy_note.setObjectName("warning")
         self._privacy_note.setWordWrap(True)
 
@@ -686,7 +691,7 @@ class SettingsDialog(QDialog):
         self._api_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
 
         provider = _Card()
-        provider_row = provider.row("Provider", self._provider_combo)
+        provider_row = provider.row("Connection type", self._provider_combo)
         provider_row.layout().itemAt(0).layout().addWidget(self._privacy_note)
         provider.row("Base URL", self._base_url_edit)
         provider.row("Model", self._llm_model_edit)
@@ -928,7 +933,7 @@ class SettingsDialog(QDialog):
                 AppConfig.post_processing_model,
                 AppConfig.post_processing_reasoning_effort,
             ),
-            # Non-reasoning OpenAI models reject reasoning_effort, so send nothing by default.
+            # Leave reasoning effort unset for compatibility with configured API services.
             "openai": (OPENAI_BASE_URL, "", ""),
         }
         base_url, model, effort = self._provider_fields.get(
@@ -943,14 +948,14 @@ class SettingsDialog(QDialog):
         openai = self._is_openai()
         for widget in (self._privacy_note, self._api_key_row, self._api_key_edit):
             widget.setVisible(openai)
-        self._llm_model_edit.setPlaceholderText("OpenAI model name" if openai else "")
+        self._llm_model_edit.setPlaceholderText("Model name for this service" if openai else "")
         if not openai:
             return
         stored = has_secret(KEYRING_SERVICE, KEYRING_USERNAME)
         self._api_key_edit.setPlaceholderText(
             "Stored in the system keychain. Leave blank to keep it."
             if stored
-            else "Paste your OpenAI API key"
+            else "Enter the API key for this service"
         )
 
     def _on_save(self) -> None:
@@ -1008,8 +1013,8 @@ class SettingsDialog(QDialog):
             if not has_secret(KEYRING_SERVICE, KEYRING_USERNAME):
                 QMessageBox.warning(
                     self,
-                    "OpenAI API key missing",
-                    "Paste your OpenAI API key, or turn post-processing off.",
+                    "API key missing",
+                    "Enter the API key for the configured service, or turn post-processing off.",
                 )
                 return
         autostart = self._autostart_checkbox.isChecked()

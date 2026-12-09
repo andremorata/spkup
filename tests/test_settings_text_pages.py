@@ -2,7 +2,7 @@ import sys
 from unittest.mock import patch
 
 import pytest
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtWidgets import QApplication, QLabel
 
 from spkup.config import AppConfig
 from spkup.post_processing import KEYRING_SERVICE, KEYRING_USERNAME
@@ -57,11 +57,18 @@ def test_switching_provider_sets_defaults_and_privacy_note(dialog_factory) -> No
 
     dialog._provider_combo.setCurrentIndex(dialog._provider_combo.findData("openai"))
 
+    assert dialog._provider_combo.currentText() == "OpenAI Compatible API"
+    assert "Connection type" in {label.text() for label in dialog.findChildren(QLabel)}
     assert dialog._base_url_edit.text() == "https://api.openai.com/v1"
     assert dialog._llm_model_edit.text() == ""
-    assert dialog._llm_model_edit.placeholderText()
+    assert dialog._llm_model_edit.placeholderText() == "Model name for this service"
     assert not dialog._api_key_edit.isHidden()
+    assert dialog._api_key_edit.placeholderText() == "Enter the API key for this service"
     assert not dialog._privacy_note.isHidden()
+    assert dialog._privacy_note.text() == (
+        "Your transcribed text is sent to the service configured in Base URL. "
+        "If the service is remote, the text leaves your device."
+    )
 
     dialog._provider_combo.setCurrentIndex(dialog._provider_combo.findData("local"))
 
@@ -78,14 +85,16 @@ def test_api_key_written_to_keyring_and_never_to_config(dialog_factory) -> None:
     dialog.settings_saved.connect(saved.append)
 
     dialog._post_processing_toggle.setChecked(True)
-    dialog._llm_model_edit.setText("gpt-4.1-mini")
+    dialog._base_url_edit.setText("https://example.test/v1")
+    dialog._llm_model_edit.setText("custom-model")
     dialog._api_key_edit.setText("sk-new")
     dialog._on_save()
 
     kr.set_password.assert_called_once_with(KEYRING_SERVICE, KEYRING_USERNAME, "sk-new")
     assert saved[0].post_processing_enabled is True
     assert saved[0].post_processing_provider == "openai"
-    assert saved[0].post_processing_model == "gpt-4.1-mini"
+    assert saved[0].post_processing_base_url == "https://example.test/v1"
+    assert saved[0].post_processing_model == "custom-model"
     assert "sk-new" not in repr(saved[0])
 
 
@@ -151,18 +160,21 @@ def test_save_blocked_when_post_processing_has_no_model(dialog_factory) -> None:
     dialog.reject()
 
 
-def test_save_blocked_when_openai_has_no_key(dialog_factory) -> None:
-    dialog, kr = dialog_factory(AppConfig(post_processing_provider="openai"))
+def test_save_blocked_when_compatible_api_has_no_key(dialog_factory) -> None:
+    dialog, _ = dialog_factory(AppConfig(post_processing_provider="openai"))
     saved: list[AppConfig] = []
     dialog.settings_saved.connect(saved.append)
     dialog._post_processing_toggle.setChecked(True)
-    dialog._llm_model_edit.setText("some-openai-model")
-    kr.get_password.return_value = None
+    dialog._llm_model_edit.setText("custom-model")
 
     with patch("spkup.settings_dialog.QMessageBox") as box:
         dialog._on_save()
 
-    box.warning.assert_called_once()
+    box.warning.assert_called_once_with(
+        dialog,
+        "API key missing",
+        "Enter the API key for the configured service, or turn post-processing off.",
+    )
     assert saved == []
     dialog.reject()
 

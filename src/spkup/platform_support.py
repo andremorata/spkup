@@ -94,7 +94,7 @@ def supports_autostart(sys_platform: str | None = None) -> bool:
 
 
 def supports_playback_mute(sys_platform: str | None = None) -> bool:
-    return is_windows(sys_platform)
+    return is_windows(sys_platform) or is_macos(sys_platform)
 
 
 def supports_automatic_update_apply(sys_platform: str | None = None) -> bool:
