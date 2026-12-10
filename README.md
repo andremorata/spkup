@@ -1,128 +1,182 @@
 # spkup
 
-Push-to-talk speech-to-text for Windows and Apple Silicon macOS. Hold a hotkey or single-click the tray/menu-bar icon, speak, release or click again — transcribed text lands in your clipboard, and on macOS it is pasted where your cursor is.
+Push-to-talk speech-to-text for **Windows 11 x64** and **Apple Silicon macOS**, plus Read Aloud text-to-speech on macOS. Hold a global hotkey (or single-click the tray/menu-bar icon), speak, release or click again — transcribed text lands in your clipboard, and on macOS it is pasted directly at your cursor. Core transcription runs locally on your GPU with no cloud or API key required.
 
-- Global hotkey (configurable, default `Ctrl+Shift+Space`)
-- Single left-click tray icon toggle for record / stop (on macOS the context menu opens with a right-click)
-- Local Whisper inference: [faster-whisper](https://github.com/SYSTRAN/faster-whisper) on Windows, [mlx-whisper](https://github.com/ml-explore/mlx-examples/tree/main/whisper) on the Apple Silicon GPU. No cloud, no API key
-- Mixed Portuguese + English support (auto-detect)
-- Custom vocabulary and whole-word replacements for names Whisper gets wrong
-- Optional LLM clean-up with a local server (Ollama, LM Studio) or an authenticated OpenAI-compatible API
-- Small floating pill above the text cursor (macOS) with a calm waveform that swells with your voice and a red recording dot. Hover it for the elapsed time, cancel (Esc) and finish (↵ or your hotkey). It then shows Transcribing, Polishing and Pasted / Copied
-- Fast: Whisper and the local LLM load while you speak, and dictations under 15 words skip the LLM. About 0.2 s from release to text for a short phrase and 1.7 s for 30 s of speech with AI Cleanup on (M5 Max, `medium`, `gemma4:e4b`)
-- Lives in the system tray; zero friction
-- Optional quiet while you dictate (Settings → General → Mute playback while recording). It restores the output mute state before transcription. On macOS it can pause Apple Music or Spotify only when that running app confirms a track is playing; it resumes only that same track if it remains paused. Browser audio and other apps are muted only. A browser keeps playing and may advance to another tab
-- Start on login: Settings → General, or the tray menu. On macOS spkup appears under System Settings → General → Login Items. macOS needs the packaged app; a source run cannot register itself
-- Startup update checks against GitHub Releases, enabled by default and confirm-before-apply
+## Highlights
 
-**Supported platforms:** Windows 11 x64 and macOS ARM64 / Apple Silicon, Python 3.12.
-
-Windows runs on NVIDIA GPUs with bundled CUDA/cuDNN. Apple Silicon runs on the Mac GPU through MLX and defaults to the `large-v3-turbo` model.
+- **Zero-friction capture**: global hotkey (`Ctrl+Shift+Space` by default, configurable) supporting both hold-to-record and quick-tap toggle, plus single left-click on the tray/menu-bar icon.
+- **Local GPU Whisper inference**: [faster-whisper](https://github.com/SYSTRAN/faster-whisper) with bundled NVIDIA CUDA/cuDNN on Windows, and [mlx-whisper](https://github.com/ml-explore/mlx-examples/tree/main/whisper) with Silero VAD on the Apple Silicon GPU. Audio stays in memory and is never written to disk.
+- **Multilingual auto-detect**: handles mixed Portuguese + English dictation automatically (`language=None`).
+- **Fast response**: Whisper (and any local LLM) warm up in the background while you speak, and dictations under 15 words skip LLM cleanup. About 0.2 s from release to text for a short phrase and 1.7 s for 30 s of speech with AI Cleanup on (M5 Max, `medium`, `gemma4:e4b`).
+- **Custom vocabulary, replacements & AI Cleanup**: steer Whisper toward your spellings, apply deterministic whole-word replacements, and optionally polish transcripts with a local LLM server (Ollama, LM Studio) or an authenticated **OpenAI Compatible API** (OpenAI, Azure AI Foundry, OpenRouter, etc.).
+- **Voice-reactive floating overlay**: compact dark pill with a live voice waveform, recording dot, last-10-second countdown, and stage status (`Transcribing`, `Polishing`, `Copied` / `Pasted` / `Failed`).
+- **Quiet playback while recording**: optional mute during capture (Windows and macOS), plus smart pause/resume for Apple Music and Spotify on macOS.
+- **Read selected text aloud (macOS)**: press `ctrl+shift+r` to read selected text in any app using streamed ElevenLabs voices or offline macOS system voices, with configurable speed and in-Settings voice testing.
+- **Everyday tray controls**: live microphone switcher, session history of the last 5 transcriptions (copy/delete), manual retry on error, native sound cues, Start on login, and confirm-before-apply updates from GitHub Releases.
 
 ---
 
-## Setup
+## Platform Support
 
-Windows:
+**Supported platforms:** Windows 11 x64 and macOS ARM64 (Apple Silicon), Python 3.12. Intel macOS and Linux are not currently packaged or supported.
+
+| Feature | Windows 11 x64 | macOS ARM64 (Apple Silicon) |
+| --- | --- | --- |
+| **Whisper engine & default model** | `faster-whisper` on NVIDIA CUDA (`large-v3`, `int8`), auto-fallback to CPU | `mlx-whisper` on Apple Silicon GPU (`large-v3-turbo`) + Silero VAD |
+| **Device / compute type settings** | Configurable (`cuda`/`cpu`, `float16`/`int8`/`float32`) | Managed automatically by MLX (GPU) |
+| **Dictation output** | Copied to clipboard | Copied to clipboard + auto-pasted at cursor (`Cmd+V`, requires Accessibility) |
+| **Recording overlay** | Click-through pill at configured screen position | Floats above text cursor (fallback to screen position); hover reveals elapsed time, cancel (`×`), and finish (`✓`); `Esc`/`Return` intercepted while dictating (requires Accessibility) |
+| **Mute playback while recording** | Mutes default output endpoint during capture | Pauses playing Apple Music / Spotify track (resumes same track if still paused) and mutes default output; browsers/other apps are muted only |
+| **Read Aloud (text-to-speech)** | Not available | Supported (`ctrl+shift+r`, ElevenLabs streaming or macOS system voices) |
+| **Tray / menu-bar icon** | Left-click toggles recording; right-click opens menu | Left-click toggles recording; right-click opens menu |
+| **Start on login** | `Settings → General` or tray menu (Registry Run key; packaged or source) | `Settings → General` or menu-bar menu (`Login Items`; packaged `spkup.app` only) |
+| **In-app updates** | Confirm-before-apply ZIP download, SHA-256 verification, restart (packaged builds) | Confirm-before-apply ZIP download, SHA-256 & signature verification, atomic swap with rollback (packaged builds in a writable folder) |
+| **API key storage** | Windows Credential Manager | macOS Keychain (attribute-only check on Settings open; no password prompt until first use) |
+| **Signing / OS prompts** | Release ZIPs are not code-signed | Signed with a stable self-signed identity (not notarized; Gatekeeper approval on first install); requires Microphone, Input Monitoring, and Accessibility grants |
+
+---
+
+## Install & Setup
+
+### Download a pre-built release
+
+Download the latest archive for your platform from [GitHub Releases](https://github.com/andremorata/spkup/releases):
+
+- **Windows 11 x64**: `spkup-X.Y.Z-windows-x64.zip` — extract the folder and run `spkup.exe`. Includes bundled NVIDIA CUDA/cuDNN runtime DLLs for GPU transcription. (Release ZIPs are not code-signed.)
+- **macOS ARM64 (Apple Silicon)**: `spkup-X.Y.Z-macos-arm64.zip` — extract and move `spkup.app` into a writable folder such as `/Applications` or `~/Applications` before launching (do not run directly from the ZIP). Because the app is not notarized, Gatekeeper may require manual approval on first launch (e.g., right-click → **Open**).
+
+On first launch, **Settings → Transcription** opens so you can download a Whisper model before dictating.
+
+### Run from source
+
+**Windows:**
 
 ```bash
 cd path\to\spkup
 python -m venv .venv
 .venv\Scripts\activate
 pip install -r requirements.txt
+python -m spkup
+# or
+run.bat
 ```
 
-On Windows, `requirements.txt` includes NVIDIA CUDA/cuDNN runtime wheels so
-local PyInstaller bundles match GPU-capable GitHub release artifacts.
+On Windows, `requirements.txt` includes the NVIDIA CUDA/cuDNN runtime wheels so local runs and PyInstaller bundles match the GPU-capable GitHub Release artifacts.
 
-macOS ARM64:
+**macOS ARM64:**
 
 ```bash
 cd /path/to/spkup
 python3 -m venv .venv
 . .venv/bin/activate
 pip install -e ".[dev,build]"
-```
-
-macOS requires Microphone permission for recording and **Input Monitoring** permission for global hotkey capture. On first launch spkup detects a missing Input Monitoring grant, shows the native macOS prompt (which also adds spkup to the Input Monitoring list), and adds a "Grant Input Monitoring permission…" entry to the menu-bar menu that opens the right settings pane. Grant it under **System Settings → Privacy & Security → Privacy → Input Monitoring**, then restart spkup for the hotkey to start firing. Until then you can still record by left-clicking the menu-bar icon. When running from source (`python -m spkup`), macOS checks the grant of the terminal app that launched it, not Python. The macOS package is not notarized, so Gatekeeper may require manual approval on the first install. The grants are keyed to the app's signature: an ad hoc signed build loses them on every update, and a build signed with the stable "spkup Code Signing" identity keeps them (see `docs/packaging-release.md` §7).
-
-Run:
-
-```bash
 python -m spkup
-# or
-run.bat
 ```
 
-Build and install the packaged app from your checkout:
+From the repository root, `python -m spkup` resolves the current checkout's `src/spkup` code even if you also have an editable install from another clone or worktree.
+
+### Build and install locally
+
+Build and install the packaged app from a local checkout:
 
 ```bash
 scripts/build-macos.sh                                            # macOS → /Applications/spkup.app
 powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1  # Windows → %LOCALAPPDATA%\Programs\spkup
 ```
 
-Both scripts create `.venv` if needed, build with PyInstaller, quit a running spkup, and replace
-the installed copy. Set `SPKUP_INSTALL_DIR` to install somewhere else. The Windows script also
-validates the bundled CUDA DLLs and adds a Start Menu shortcut.
+Both scripts create `.venv` if needed, build with PyInstaller, quit a running `spkup`, and replace the installed copy. Set `SPKUP_INSTALL_DIR` to install elsewhere. The Windows script also validates the bundled CUDA/cuDNN DLLs and creates a Start Menu shortcut.
 
-From the repository root, `python -m spkup` now resolves the current checkout's
-`src\spkup` code even if you also have an editable install from another clone or
-worktree.
+### macOS permissions
 
----
+macOS gates several features behind Privacy & Security grants:
 
-## Vocabulary, replacements and LLM post-processing
+- **Microphone**: required for recording.
+- **Input Monitoring** (`System Settings → Privacy & Security → Input Monitoring`): required for the global push-to-talk hotkey. On first launch, spkup detects a missing grant, triggers the native macOS prompt (which adds spkup to the list), and adds a **Grant Input Monitoring permission…** action to the menu-bar menu. Grant it and restart spkup for the hotkey to fire; until then you can still record by left-clicking the menu-bar icon. When running from source (`python -m spkup`), macOS checks the grant of the terminal app that launched it rather than Python.
+- **Accessibility** (`System Settings → Privacy & Security → Accessibility`): required for auto-paste (`Cmd+V`), floating the overlay above the text cursor, intercepting `Esc`/`Return` during dictation, and **Read Aloud**. Without it, dictation still copies to the clipboard and the overlay uses your configured screen position.
 
-Open **Settings → Vocabulary** for the vocabulary and replacements, and **Settings → AI Cleanup** for LLM post-processing.
-
-- **Vocabulary**: one term per line (`Tempobase`, `spkup`). Whisper gets them as a hint, so it leans toward these spellings. It is not a guarantee. Only the first 300 characters of the list reach Whisper.
-- **Replacements**: one `from -> to` rule per line (`temple base -> Tempobase`). They ignore case, match whole words only, and run last.
-- **Post-process with an LLM** (off by default): sends the transcript to a chat model that fixes errors, punctuation and casing, keeps the language, and follows your instructions. If the call fails or takes more than 20 s, the raw text goes to the clipboard and a notification shows the reason.
-  - **Thinking / reasoning effort**: sent as `reasoning_effort`. **Off** is the default and the fastest: `gemma4:e4b` runs about 5x faster without thinking. Not every model accepts this field. If yours rejects it, the notification shows the server's error; pick **Model default** to send nothing.
-  - **Local**: an OpenAI-compatible server without an API key. With [Ollama](https://ollama.com), run `ollama pull gemma4:e4b` and keep the default base URL `http://localhost:11434/v1`.
-  - **OpenAI Compatible API**: enter the service's Base URL, model and API key. The default Base URL is `https://api.openai.com/v1`. The key is stored in the macOS Keychain or the Windows Credential Manager, never in `config.json` or the logs. Leave the field blank to keep the stored key.
-
-spkup sends the transcript to the service configured in **Base URL**. If the service is remote, the transcript leaves your device.
+macOS ties permissions and Keychain access lists to the app's code signature. Release builds signed with the stable `"spkup Code Signing"` identity keep your grants across updates, whereas local ad-hoc builds lose them on rebuild (see [docs/packaging-release.md §7](docs/packaging-release.md#7-macos-signing-identity)).
 
 ---
 
-## Read selected text aloud (macOS)
+## Dictation & Controls
 
-Select text in any app and press `ctrl+shift+r`. Press it again, or Esc, to stop. Change the shortcut in **Settings → Read Aloud**; a new shortcut takes effect after a restart.
-
-- spkup reads the selection through the Accessibility API. Apps that do not expose it (Chrome, Electron apps, terminals) get a simulated Cmd+C, and spkup puts your previous clipboard back. Clipboard managers may still record that copy.
-- With an ElevenLabs API key, an ElevenLabs voice reads it (Fernanda by default), streamed so it starts before the whole audio arrives. **The selected text leaves your machine.** The key lives in the macOS Keychain, never in `config.json` or the logs.
-- Without a key, or offline, the system voice reads it (Luciana (Enhanced) by default). Download voices in System Settings → Accessibility → Spoken Content → System voice → Manage Voices; if the chosen voice is missing, the default voice reads.
-- **Settings → Read Aloud** picks the ElevenLabs voice, the system voice and the speed (0.7× to 1.2×, for both voices), and **Test voice** reads a short sentence with those choices. The ElevenLabs list is fetched from your account only when you open it. There is no pitch setting, because ElevenLabs does not offer one.
-- Needs the Accessibility permission (System Settings → Privacy & Security → Accessibility).
+- **Start / stop recording**:
+  - **Hold-to-record**: hold your hotkey (default `Ctrl+Shift+Space`) while speaking, then release.
+  - **Quick-tap toggle**: tap the hotkey briefly (< 0.3 s) to start recording, and press it again to stop.
+  - **Tray / menu-bar toggle**: single left-click the icon to start or stop recording (right-click opens the menu).
+  - Changing the push-to-talk hotkey in **Settings → General** takes effect immediately on Windows and after restarting spkup on macOS.
+- **Cancel or finish**:
+  - While recording on macOS (with Accessibility), press `Esc` or click `×` on the hovered overlay to discard without transcribing, or press `Return` (`↵`), click `✓`, or press your hotkey to finish.
+  - While transcribing (both platforms), pressing the hotkey or left-clicking the tray icon cancels the active transcription.
+- **Safety cutoff & recovery**:
+  - Recording stops automatically at the safety limit (120 s by default), with a countdown displayed in the overlay during the last 10 seconds.
+  - Recordings of 5 seconds or more that yield no speech trigger a microphone warning without overwriting your clipboard.
+  - If a transcription errors or times out (300 s watchdog, with automatic CUDA → CPU fallback on Windows), use **Retry last transcription** in the tray menu.
+- **Models & memory** (**Settings → Transcription**):
+  - Choose from `tiny`, `base`, `small`, `medium`, `large-v2`, `large-v3`, and `large-v3-turbo`, with approximate sizes shown and Download / Delete controls.
+  - Optionally unload the model from memory after inactivity (`Never`, or `5`–`240` minutes).
+- **Audio, cues & history**:
+  - Switch microphones anytime from the tray **Microphone** submenu (refreshes hot-plugged devices when opened) or **Settings → General**.
+  - Native sound cues (`NSSound` on macOS, `winsound` on Windows) play on start, transcribing, and done without stalling Bluetooth audio.
+  - **Recent transcriptions** in the tray menu keeps the last 5 completed transcriptions for the current session with copy and delete actions.
+- **Quiet while dictating** (**Settings → General → Mute playback while recording**, off by default):
+  - Restores the output mute state as soon as capture ends (including at the recording time limit or on cancel/error), before transcription starts.
+  - On **Windows**, mutes the default playback endpoint.
+  - On **macOS**, pauses **Apple Music** or **Spotify** only when that running app confirms a track is playing, then mutes the default output device; on stop it unmutes and resumes only that same track if it is still paused. Browser audio and other apps are muted only (a browser keeps playing and may advance to another tab). If the output device is unplugged mid-recording, paused media still resumes and the next dictation mutes the new output.
 
 ---
 
-## Release Versioning
+## Vocabulary, Replacements & AI Cleanup
 
-The project uses one release version contract:
+Open **Settings → Vocabulary** for vocabulary and replacements, and **Settings → AI Cleanup** for LLM post-processing.
+
+- **Vocabulary**: one term per line (e.g., `Tempobase`, `spkup`). Whisper receives the first 300 characters as a spelling hint (`initial_prompt` on both engines, plus `hotwords` on `faster-whisper`) — it helps steer spelling, though it is not a guarantee. When AI Cleanup is enabled, the LLM receives every term in your list.
+- **Replacements**: one `from -> to` rule per line (e.g., `temple base -> Tempobase`). Rules ignore case, match whole words only, and run last (after Whisper and optional LLM cleanup).
+- **Clean up with an LLM** (off by default): sends dictations of **15 words or more** to a chat completions model that fixes transcription errors, punctuation, and casing, keeps the original language (never translates), and follows your optional **Instructions**. Dictations under 15 words skip the LLM for speed. If the call fails or exceeds the 20 s timeout, the raw transcript is delivered and a notification shows the reason.
+  - **Local (Ollama, LM Studio)**: an unauthenticated OpenAI-compatible server. Defaults to Base URL `http://localhost:11434/v1` and model `gemma4:e4b` (with [Ollama](https://ollama.com), run `ollama pull gemma4:e4b`). Local servers are warmed up while you speak.
+  - **OpenAI Compatible API**: any authenticated `/chat/completions` endpoint using `Authorization: Bearer` — works with OpenAI (default Base URL `https://api.openai.com/v1`), Azure AI Foundry, OpenRouter, or other OpenAI-compatible services. Enter the service's **Base URL**, **Model**, and **API key**.
+  - **Thinking** (`reasoning_effort`): **Off (fastest)** is the default for Local (`gemma4:e4b` runs about 5× faster without thinking). **Model default (send nothing)** is the default when switching to OpenAI Compatible API so non-reasoning models do not reject the field; choose it if your server rejects `reasoning_effort`.
+  - **Credentials & privacy**: API keys are stored in the macOS Keychain or Windows Credential Manager, never in `config.json` or logs. Leave the API key field blank to keep the stored key. Opening Settings only checks whether a key exists (no macOS Keychain password prompt); the key is read once per session on first use. Transcripts are sent to the configured **Base URL** — if the service is remote, the transcript leaves your device.
+
+---
+
+## Read Aloud (macOS)
+
+Select text in any app and press `ctrl+shift+r` to hear it read aloud. Press the shortcut again, or `Esc`, to stop. Change the shortcut in **Settings → Read Aloud** (a new shortcut takes effect after restarting spkup).
+
+- **Selection capture**: reads selected text via the macOS Accessibility API first so your clipboard stays untouched. For apps that do not expose selection (Chrome, Electron apps, terminals), spkup simulates `Cmd+C` and restores your previous clipboard immediately (clipboard managers may still record that copy).
+- **ElevenLabs voices** (optional): paste an ElevenLabs API key in **Settings → Read Aloud** to stream low-latency speech via `eleven_flash_v2_5` (`pt` language code) so playback begins before the full audio finishes generating. **Fernanda** is the default voice. **When using ElevenLabs, the selected text leaves your device.** The key is stored in the macOS Keychain, never in `config.json` or logs; opening Settings checks only that a key exists and never reads the Keychain, and your account's voice list is fetched on demand only when you open the **ElevenLabs voice** picker.
+- **macOS system voices** (offline / no key / fallback): without an ElevenLabs key, offline, or if an ElevenLabs request fails before audio starts, spkup reads with macOS `say` using installed Portuguese (Brazil) system voices (**Luciana (Enhanced)** by default; falls back to the system default voice if missing). Download additional voices in **System Settings → Accessibility → Spoken Content → System voice → Manage Voices**.
+- **Speed & Test voice**: pick a reading speed from `0.7×` to `1.2×` (applies to both ElevenLabs and system voices; there is no pitch setting because ElevenLabs does not offer one) and click **Test voice** to preview a short sample with your current choices (click **Stop** to interrupt).
+- **Permission**: requires macOS **Accessibility** permission (**System Settings → Privacy & Security → Accessibility**).
+
+---
+
+## Updates & Release Versioning
+
+Packaged builds check GitHub Releases on startup by default (**Settings → General → Check for updates on startup**) and always ask before downloading or installing. **Settings → About** displays the current version, available version, release notes link, **Check now**, and **Update**.
+
+After you confirm, packaged Windows and macOS builds download the matching platform ZIP, verify its size and SHA-256 digest from GitHub Releases, install it, and restart. On macOS, spkup swaps `spkup.app` atomically inside its install folder (so the folder must be writable), verifies the bundle and signing identity, and automatically rolls back to the previous version if the new one does not start. Source runs can detect available updates but do not auto-apply them.
+
+The project uses one single-source release version contract:
 
 - Source version lives in `src/spkup/__init__.py` as `__version__ = "X.Y.Z"`
-- Build metadata reads that version through Hatchling dynamic metadata in `pyproject.toml`
-- Git release tags must be `vX.Y.Z` for the same source version
+- Build metadata reads that version via Hatchling dynamic metadata in `pyproject.toml`
+- Git release tags match `vX.Y.Z` for the same source version
 - Release artifacts derive from that same version:
   - `spkup-X.Y.Z-windows-x64.zip`
   - `spkup-X.Y.Z-macos-arm64.zip`
-
-The repository also has tagged-release automation, but the versioning contract above remains the single source of truth for release preparation.
-
-Packaged builds check GitHub Releases on startup by default; Settings → About shows the result and has **Check now** and **Update**. After you confirm, Windows and macOS builds download the matching ZIP, check its size and SHA-256, install it and restart. On macOS spkup swaps `spkup.app` in the folder it runs from, so that folder must be writable, and it puts the previous version back if the new one does not start.
 
 ---
 
 ## Project Docs
 
 | File | Contents |
-|---|---|
-| [docs/architecture.md](docs/architecture.md) | Component diagram, signal flow, threading model, module responsibilities |
-| [docs/observability.md](docs/observability.md) | Logging config, log levels, troubleshooting |
-| [docs/testing.md](docs/testing.md) | What gets unit tests, what gets manual verification, TDD rules |
-| [docs/packaging-release.md](docs/packaging-release.md) | Versioning contract, platform artifact baselines, operator release workflow |
+| --- | --- |
+| [docs/architecture.md](docs/architecture.md) | Component diagram, signal flow, threading model, configuration, module responsibilities |
+| [docs/observability.md](docs/observability.md) | Logging config, log paths, log levels, troubleshooting |
+| [docs/testing.md](docs/testing.md) | Unit-vs-manual test split, manual verification checklist |
+| [docs/packaging-release.md](docs/packaging-release.md) | Versioning contract, platform artifact baselines, macOS signing, release workflow |
 | [docs/adr/](docs/adr/) | Architecture decision records |
 | [AGENTS.md](AGENTS.md) | Contributor & AI-agent guide |
 | [CHANGELOG.md](CHANGELOG.md) | User-visible change history |
