@@ -31,6 +31,7 @@ from spkup.accessibility import is_accessibility_trusted, request_accessibility_
 from spkup.config import AppConfig
 from spkup.hotkey import _MACOS_ANSI_VK, parse_hotkey
 from spkup.keychain import get_secret
+from spkup.speech_text import normalize_pt_br
 
 _log = logging.getLogger(__name__)
 
@@ -257,7 +258,11 @@ class _SpeechWorker(QThread):
         import sounddevice as sd
 
         voice_id = urllib.parse.quote(self._config.read_aloud_elevenlabs_voice_id, safe="")
-        body: dict = {"text": self._text, "model_id": ELEVENLABS_MODEL, "language_code": "pt"}
+        body: dict = {
+            "text": normalize_pt_br(self._text),
+            "model_id": ELEVENLABS_MODEL,
+            "language_code": "pt",
+        }
         speed = _speed(self._config)
         if speed != 1.0:
             body["voice_settings"] = {"speed": speed}

@@ -140,6 +140,21 @@ def test_elevenlabs_streams_whole_int16_frames_to_output(monkeypatch, say_calls)
     assert say_calls == []
 
 
+def test_elevenlabs_receives_text_rewritten_for_speech(monkeypatch, say_calls):
+    seen = {}
+
+    def _urlopen(request, timeout):
+        seen["body"] = json.loads(request.data)
+        return _FakeResponse([b"\x01\x02"])
+
+    monkeypatch.setattr(read_aloud.urllib.request, "urlopen", _urlopen)
+    monkeypatch.setattr("sounddevice.RawOutputStream", _FakeOutputStream)
+
+    _SpeechWorker("Veja a #261 de 11/12/2026.", "secret-key", started_at=0.0).run()
+
+    assert seen["body"]["text"] == "Veja a 261 de 11 de dezembro de 2026."
+
+
 def test_toggle_reads_accessibility_selection_then_stops(monkeypatch):
     monkeypatch.setattr(read_aloud, "selected_text_via_accessibility", lambda: "texto")
     spoken = []
