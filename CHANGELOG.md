@@ -6,6 +6,8 @@ and the source `__version__`.
 
 ## [Unreleased]
 
+## [0.7.1] — 2026-12-11
+
 ### Fixed
 - Read Aloud with ElevenLabs reads pt-BR symbols and numbers like a person: `#261` as "a 261", `R$ 27,80` as "27 reais e 80 centavos", `11/12/2026` as "11 de dezembro de 2026", `15h28` as "15 horas e 28", `v1.03` as "vê um ponto zero três", and `1.5` as "1 ponto 5".
 
