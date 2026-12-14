@@ -259,3 +259,8 @@ jobs:
           files: |
             release-assets/${{ needs.release-meta.outputs.windows_archive_name }}
             release-assets/spkup-${{ needs.release-meta.outputs.version }}-macos-arm64*.zip
+
+      - name: Update the Homebrew cask
+        env:
+          TAP_DEPLOY_KEY: ${{ secrets.TAP_DEPLOY_KEY }}
+        run: python3 scripts/update_homebrew_cask.py "${{ needs.release-meta.outputs.version }}"

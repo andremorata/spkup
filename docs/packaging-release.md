@@ -198,6 +198,25 @@ Windows `gpu` optional dependency group and do not run CUDA DLL validation. They
 build with `scripts/freeze-macos.sh`, sign with `scripts/sign-macos.sh` and zip with
 `scripts/package-macos.sh`.
 
+### Homebrew tap
+
+Store the private SSH deploy key in the spkup Actions secret `TAP_DEPLOY_KEY`.
+Grant its public key write access only to `andremorata/homebrew-tap`.
+The script pins GitHub's [Ed25519 host key](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints)
+and removes its temporary key and clone on exit.
+
+After a tag release or a scheduled nightly publishes to GitHub, both workflows
+run `scripts/update_homebrew_cask.py` with the release version. It hashes the
+downloaded `spkup-X.Y.Z-macos-arm64-notarized.zip` and updates only the version
+and SHA-256 in `Casks/spkup.rb` on the tap's `main` branch. A non-notarized ZIP
+leaves the tap unchanged. Manual runs of either workflow never publish or update the tap.
+
+A failed tap update fails the job and leaves the published release intact.
+To retry just the tap update, download the published notarized ZIP into
+`release-assets/` and run `python3 scripts/update_homebrew_cask.py X.Y.Z` with
+the deploy key in the environment. The script skips older versions and identical
+retries. A rebuilt ZIP for the current version updates its checksum.
+
 ---
 
 ## 6. Runtime Auto-Update Contract
@@ -266,7 +285,7 @@ Version 0.7.1 and earlier refuse any signer other than their own, so users need 
 5. Install the proof build and dictate one sentence. No automated test records from the microphone.
 6. Publish the first notarized release.
 
-A release comes from a `vX.Y.Z` tag, from `nightly.yml` started by hand, or from its schedule. The schedule has not run since 2026-08-18, and I do not know why. Do not wait for it, and do not assume it stays quiet. If it runs between steps 3 and 6 and `main` has new commits, it publishes a notarized release early.
+A release comes from a `vX.Y.Z` tag or the `nightly.yml` schedule. If the schedule runs between steps 3 and 6 and `main` has new commits, it publishes a notarized release early.
 
 0.7.1 skips the `-notarized` name and finds the bridge behind it, as long as the bridge is among the 30 newest releases, the only ones it reads. After that, users of 0.7.1 have to download by hand.
 
