@@ -117,9 +117,10 @@ def test_ensure_std_streams_replaces_none(monkeypatch):
     assert sys.stderr is not None
     assert hasattr(sys.stdout, "write")
     assert hasattr(sys.stderr, "write")
-    # Writing must not raise.
-    sys.stdout.write("ok")
-    sys.stderr.write("ok")
+    # Close both temporary streams before pytest restores its capture handles.
+    with sys.stdout, sys.stderr:
+        sys.stdout.write("ok")
+        sys.stderr.write("ok")
 
 
 def test_model_download_worker_disables_progress_bars(tmp_path, monkeypatch):
