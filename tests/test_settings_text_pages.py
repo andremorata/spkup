@@ -226,6 +226,33 @@ def test_failed_autostart_then_cancel_keeps_keys(monkeypatch, dialog_factory, ma
     kr.set_password.assert_not_called()
 
 
+def test_failed_config_write_keeps_settings_open_for_retry(dialog_factory) -> None:
+    old = "https://foundry.example.test/openai/v1"
+    new = "https://other.example.test/v1"
+    config = AppConfig(
+        post_processing_provider="openai", post_processing_base_url=old, post_processing_key_url=old,
+    )
+    save(config)
+    dialog, _ = dialog_factory(config)
+    saved = []
+    dialog.settings_saved.connect(saved.append)
+    dialog._base_url_edit.setText(new)
+    dialog._api_key_edit.setText("replacement")
+    with (
+        patch("spkup.settings_dialog.save", side_effect=OSError("disk full")),
+        patch.object(QMessageBox, "warning") as warn,
+    ):
+        dialog._on_save()
+    assert not saved and dialog.result() != dialog.DialogCode.Accepted
+    assert "Save again" in warn.call_args.args[2]
+    assert dialog._api_key_edit.text() == "replacement"
+    assert load().post_processing_base_url == old
+    assert get_openai_key(load(), old) is None
+    with patch("spkup.settings_dialog.save", save):
+        dialog._on_save()
+    assert saved and get_openai_key(load(), new) == "replacement"
+
+
 def test_unreadable_keys_can_be_deleted_without_claiming_they_are_usable(read_aloud_dialog) -> None:
     endpoint = "https://foundry.example.test/openai/v1"
     config = AppConfig(
@@ -685,6 +712,50 @@ def test_delete_elevenlabs_key_clears_saved_key(read_aloud_dialog) -> None:
     assert not dialog._delete_elevenlabs_key_btn.isEnabled()
 
 
+def test_delete_stops_if_retirement_cannot_be_saved(read_aloud_dialog) -> None:
+    save(AppConfig())
+    dialog, kr, _, _ = read_aloud_dialog(load())
+    with (
+        patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes),
+        patch.object(QMessageBox, "warning") as warn,
+        patch("spkup.config.save", side_effect=OSError("disk full")),
+    ):
+        dialog._delete_elevenlabs_key()
+    assert warn.call_args.args[1] == "Key not deleted"
+    kr.delete_password.assert_not_called()
+    kr.set_password.assert_not_called()
+
+
+@pytest.mark.parametrize("provider", ("openai", "elevenlabs"))
+def test_retry_unconfirmed_delete_until_marker_verified(monkeypatch, read_aloud_dialog, provider):
+    save(AppConfig(post_processing_provider="openai"))
+    _, kr, _, _ = read_aloud_dialog(load())
+    kr.stored.add(f"{provider}-api-key-v2")
+    kr.delete_password.side_effect = [RuntimeError("denied"), None] * 2
+    button = f"_delete_{provider}_key_btn"
+    with (
+        patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes),
+        patch.object(QMessageBox, "warning"),
+    ):
+        dialog, _, _, _ = read_aloud_dialog(load())
+        with patch.object(kr, "get_password", side_effect=RuntimeError("denied")):
+            getattr(dialog, button).click()
+        assert getattr(dialog, button).isEnabled()
+        dialog.reject()
+        monkeypatch.setattr("spkup.keychain._cache", {})
+        dialog, _, _, _ = read_aloud_dialog(load())
+        assert getattr(dialog, button).isEnabled()
+        kr.get_password.assert_not_called()
+        getattr(dialog, button).click()
+        assert not getattr(dialog, button).isEnabled()
+        dialog.reject()
+    monkeypatch.setattr("spkup.keychain._cache", {})
+    kr.get_password.reset_mock()
+    dialog, _, _, _ = read_aloud_dialog(load())
+    assert not getattr(dialog, button).isEnabled()
+    kr.get_password.assert_not_called()
+
+
 @pytest.mark.parametrize("account", ("openai-api-key", "elevenlabs-api-key"))
 def test_mac_refused_deletion_is_persistent_until_verified_reentry(
     monkeypatch, read_aloud_dialog, account
@@ -766,6 +837,9 @@ def test_unverified_elevenlabs_reentry_does_not_unretire_the_stored_key(
     monkeypatch.setattr("spkup.keychain._cache", {})
     assert load().retired_key_accounts == retired
     assert get_first_secret(KEYRING_SERVICE, elevenlabs_key_accounts(load())) is None
+    kr.stored.add("elevenlabs-api-key-v2")
+    reopened, _, _, _ = read_aloud_dialog(load())
+    assert reopened._delete_elevenlabs_key_btn.isEnabled()
 
 
 def test_about_and_read_aloud_open_the_public_policy_links(read_aloud_dialog) -> None:

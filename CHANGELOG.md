@@ -7,7 +7,7 @@ and the source `__version__`.
 ## [Unreleased]
 
 ### Added
-- Settings can remove saved API keys and links to the privacy policy and terms of use.
+- Settings lets you delete saved API keys, retry unconfirmed removals and open the privacy policy and terms of use.
 - Read Aloud on macOS can use only the system voice while keeping the ElevenLabs key.
 
 ### Changed
@@ -18,6 +18,7 @@ and the source `__version__`.
 - spkup releases recorded audio after successful transcription and keeps it available for retry after a failure.
 
 ### Fixed
+- If spkup cannot write the settings file, Settings keeps your edits open and asks you to save again.
 - AI Cleanup bypasses proxies for on-device services and rejects redirects.
 - AI Cleanup and Read Aloud omit service error messages from logs.
 

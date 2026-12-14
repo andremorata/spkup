@@ -50,6 +50,7 @@ class AppConfig:
     # 1.0 sends no speed, as before; ElevenLabs accepts 0.7 to 1.2.
     read_aloud_speed: float = 1.0
     retired_key_accounts: list[str] = dataclasses.field(default_factory=list)
+    pending_key_deletions: list[str] = dataclasses.field(default_factory=list)
 
 
 CONFIG_DIR = user_config_dir()
@@ -107,11 +108,17 @@ def save(config: AppConfig) -> None:
             temp_path.unlink()
 
 
-def retire_key_accounts(*accounts: str) -> list[str]:
-    """Record an explicit removal even if the Settings dialog is later cancelled."""
+def retire_key_accounts(
+    current: AppConfig, accounts: tuple[str, ...], *, cleared: tuple[str, ...] = ()
+) -> None:
+    """Keep removal retryable across crashes and independent of draft settings."""
     config = load()
-    missing = [account for account in accounts if account not in config.retired_key_accounts]
-    if missing:
-        config.retired_key_accounts.extend(missing)
-        save(config)
-    return config.retired_key_accounts
+    for account in accounts:
+        if account not in config.retired_key_accounts:
+            config.retired_key_accounts.append(account)
+    config.pending_key_deletions = [
+        name for name in config.pending_key_deletions if name not in accounts
+    ] + [name for name in accounts if name not in cleared]
+    save(config)
+    current.retired_key_accounts[:] = config.retired_key_accounts
+    current.pending_key_deletions[:] = config.pending_key_deletions

@@ -243,6 +243,7 @@ Startup update check
 | `read_aloud_use_system_voice` | `False` | macOS only. When enabled, readings and voice previews use macOS without accessing the ElevenLabs key |
 | `read_aloud_speed` | `1.0` | macOS only. Clamped to 0.7–1.2. ElevenLabs gets it as `voice_settings.speed`, `say` as `-r` 175 × speed. 1.0 sends neither, as before |
 | `retired_key_accounts` | `[]` | Legacy and `-v2` macOS accounts disabled by a confirmed removal. A verified replacement reactivates only the `-v2` account |
+| `pending_key_deletions` | `[]` | Disabled macOS accounts whose removal is unconfirmed. Settings offers another attempt while an item exists. A successful deletion or verified marker clears the pending state |
 
 API keys live in the macOS Keychain or Windows Credential Manager. The OpenAI-compatible key is bound to the normalized scheme, host, port and path. Migration approves only a previously configured OpenAI-compatible address, recording an empty approval for Local. Settings shows the old and new addresses before reusing a key. AI Cleanup skips proxies for localhost, loopback and unspecified addresses, including warm-up requests. Remote requests keep the configured proxy. Neither path follows redirects.
 

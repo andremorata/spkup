@@ -73,11 +73,13 @@ def _macos_item_exists(service: str, username: str) -> bool:
     return status == 0
 
 
-def has_secret(service: str, username: str, *, usable_only: bool = False) -> bool:
+def has_secret(
+    service: str, username: str, *, usable_only: bool = False, check_storage: bool = False
+) -> bool:
     """Return True when a secret is stored, without reading its value on macOS."""
     try:
         with _lock:
-            if (service, username) in _cache:
+            if not check_storage and (service, username) in _cache:
                 return _cache[(service, username)] is not None
             if usable_only and (service, username) in _unreadable:
                 return False

@@ -37,6 +37,7 @@ from spkup.autostart import (
 from spkup.config import AppConfig, retire_key_accounts, save
 from spkup.hotkey import parse_hotkey
 from spkup.keychain import (
+    api_key_accounts,
     get_first_secret,
     has_secret,
     preferred_account,
@@ -381,7 +382,7 @@ class SettingsDialog(QDialog):
         self.setMinimumSize(700, 480)
         self.setStyleSheet(_stylesheet(self.palette()))
 
-        # Cancel discards draft settings. Confirmed removals update the shared list immediately.
+        # Cancel discards draft settings. Confirmed removals update the shared lists immediately.
         self._config = dataclasses.replace(config)
         self._download_worker: _ModelDownloadWorker | None = None
         self._progress_dlg: QProgressDialog | None = None
@@ -822,7 +823,7 @@ class SettingsDialog(QDialog):
         )
         self._delete_elevenlabs_key_btn = QPushButton("Delete saved key…")
         self._delete_elevenlabs_key_btn.setEnabled(
-            stored or any(has_secret(KEYRING_SERVICE, account) for account in accounts)
+            self._can_delete_key(ELEVENLABS_KEYRING_USERNAME)
         )
         self._delete_elevenlabs_key_btn.clicked.connect(self._delete_elevenlabs_key)
         voice.row("Saved ElevenLabs key", self._delete_elevenlabs_key_btn)
@@ -1184,10 +1185,7 @@ class SettingsDialog(QDialog):
             has_secret(KEYRING_SERVICE, account, usable_only=True)
             for account in openai_key_accounts(self._config, base_url)
         )
-        self._delete_openai_key_btn.setEnabled(any(
-            has_secret(KEYRING_SERVICE, account)
-            for account in (preferred_account(KEYRING_USERNAME), KEYRING_USERNAME)
-        ))
+        self._delete_openai_key_btn.setEnabled(self._can_delete_key(KEYRING_USERNAME))
         self._api_key_edit.setPlaceholderText(
             "Stored in the system keychain. Leave blank to keep it."
             if stored
@@ -1209,6 +1207,17 @@ class SettingsDialog(QDialog):
             and has_secret(KEYRING_SERVICE, KEYRING_USERNAME)
         )
 
+    def _can_delete_key(self, account: str) -> bool:
+        active = api_key_accounts(KEYRING_SERVICE, account, self._config.retired_key_accounts)
+        for name in (preferred_account(account), account):
+            if name in active and has_secret(KEYRING_SERVICE, name):
+                return True
+            if name in self._config.pending_key_deletions and has_secret(
+                KEYRING_SERVICE, name, check_storage=True
+            ):
+                return True
+        return False
+
     def _confirm_delete_key(self, account: str, description: str) -> bool:
         if QMessageBox.question(
             self, "Delete saved API key?", f"Delete {description} from the system keychain now?",
@@ -1216,14 +1225,32 @@ class SettingsDialog(QDialog):
             QMessageBox.StandardButton.No,
         ) != QMessageBox.StandardButton.Yes:
             return False
+        preferred = preferred_account(account)
+        accounts = (account, preferred)
+        if preferred != account:
+            try:
+                retire_key_accounts(self._config, accounts)
+            except (OSError, ValueError):
+                QMessageBox.warning(
+                    self, "Key not deleted",
+                    "spkup could not save the removal request. Check disk space and try again.",
+                )
+                return False
         try:
-            preferred = preferred_account(account)
-            if preferred != account:
-                self._config.retired_key_accounts[:] = retire_key_accounts(account, preferred)
             remaining = remove_api_secret(KEYRING_SERVICE, account)
         except Exception:
             QMessageBox.warning(self, "Key not deleted", "The system keychain refused the deletion.")
             return False
+        if preferred != account:
+            cleared_accounts = tuple(name for name in accounts if remaining.get(name, True))
+            if cleared_accounts:
+                try:
+                    retire_key_accounts(self._config, accounts, cleared=cleared_accounts)
+                except (OSError, ValueError):
+                    QMessageBox.warning(
+                        self, "Removal status not saved",
+                        "spkup stopped using the key. Try deleting it again to update its status.",
+                    )
         if remaining:
             details = []
             for name, cleared in remaining.items():
@@ -1251,7 +1278,9 @@ class SettingsDialog(QDialog):
         if self._confirm_delete_key(ELEVENLABS_KEYRING_USERNAME, "the ElevenLabs API key"):
             self._elevenlabs_key_edit.clear()
             self._elevenlabs_key_edit.setPlaceholderText("Paste your ElevenLabs API key")
-            self._delete_elevenlabs_key_btn.setEnabled(False)
+            self._delete_elevenlabs_key_btn.setEnabled(
+                self._can_delete_key(ELEVENLABS_KEYRING_USERNAME)
+            )
             self._elevenlabs_voices_loaded = False
 
     def _prepare_openai_key(self, base_url: str, typed_key: str) -> str | None:
@@ -1307,18 +1336,27 @@ class SettingsDialog(QDialog):
         except Exception:
             QMessageBox.warning(self, "API key not saved", "The system keychain refused the write.")
             return False
+        preferred = preferred_account(account)
         if not verified:
+            # An unverified write might have replaced a previously confirmed marker.
+            if (
+                preferred in self._config.retired_key_accounts
+                and preferred not in self._config.pending_key_deletions
+            ):
+                self._config.pending_key_deletions.append(preferred)
             QMessageBox.warning(
                 self, "API key available for this session only",
                 f"spkup could not verify the saved {description} in the Keychain. "
                 "This key will be used until you quit spkup. If this keeps happening, "
-                f"delete the “{KEYRING_SERVICE}” item with account {preferred_account(account)} "
+                f"delete the “{KEYRING_SERVICE}” item with account {preferred} "
                 "in Keychain Access and enter the key again.",
             )
         else:
-            preferred = preferred_account(account)
             self._config.retired_key_accounts = [
                 retired for retired in self._config.retired_key_accounts if retired != preferred
+            ]
+            self._config.pending_key_deletions = [
+                name for name in self._config.pending_key_deletions if name != preferred
             ]
         return True
 
@@ -1399,7 +1437,15 @@ class SettingsDialog(QDialog):
             ELEVENLABS_KEYRING_USERNAME, "ElevenLabs API key", elevenlabs_key
         ):
             return
-        save(self._config)
+        try:
+            save(self._config)
+        except OSError:
+            QMessageBox.warning(
+                self, "Settings not saved",
+                "spkup could not write the settings file. API keys may already have changed. "
+                "Check disk space and permissions, then click Save again.",
+            )
+            return
         self.settings_saved.emit(self._config)
         self.accept()
 
