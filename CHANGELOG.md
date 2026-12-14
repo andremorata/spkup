@@ -6,11 +6,18 @@ and the source `__version__`.
 
 ## [Unreleased]
 
+## [0.10.0] — 2026-12-14
+
 ### Changed
 - On macOS, either click opens the menu with Start and Stop dictation. Settings and Recent transcriptions now appear in the Dock and Cmd+Tab while open.
 - On macOS, stale menu commands are ignored and saving unrelated settings preserves Start on login approvals.
 - Both ZIPs now use PySide6 Essentials and omit PyAV, FFmpeg and the x264 and x265 video encoders.
 - Windows no longer includes ASIO inputs. If you used ASIO, select another microphone before dictating.
+
+## [0.9.1] — 2026-12-14
+
+### Added
+- The README now explains how to install spkup with Homebrew on Apple Silicon. The Homebrew cask updates automatically after each notarized release.
 
 ## [0.9.0] — 2026-12-14
 
