@@ -1,9 +1,12 @@
 name: Release Artifacts
 
+# A vX.Y.Z tag publishes a release. Started by hand, it only builds and signs the Mac ZIP
+# and leaves it as a workflow artifact: no tag, no release, no commit.
 on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -17,8 +20,6 @@ jobs:
       version: ${{ steps.release_meta.outputs.version }}
       windows_bundle_name: ${{ steps.release_meta.outputs.windows_bundle_name }}
       windows_archive_name: ${{ steps.release_meta.outputs.windows_archive_name }}
-      macos_bundle_name: ${{ steps.release_meta.outputs.macos_bundle_name }}
-      macos_archive_name: ${{ steps.release_meta.outputs.macos_archive_name }}
 
     steps:
       - name: Check out repository
@@ -29,14 +30,17 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          package_version="$(python -c "from pathlib import Path; namespace = {}; exec(Path('src/spkup/__init__.py').read_text(encoding='utf-8'), namespace); print(namespace['__version__'])")"
           tag="${GITHUB_REF_NAME}"
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            tag="v$package_version"
+          fi
           if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "Release tags must match vX.Y.Z. Received: $tag" >&2
             exit 1
           fi
 
           version="${tag#v}"
-          package_version="$(python -c "from pathlib import Path; namespace = {}; exec(Path('src/spkup/__init__.py').read_text(encoding='utf-8'), namespace); print(namespace['__version__'])")"
 
           if [[ "$package_version" != "$version" ]]; then
             echo "Tag $tag does not match src/spkup/__init__.py version $package_version." >&2
@@ -46,11 +50,10 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "windows_bundle_name=spkup-$version-windows-x64" >> "$GITHUB_OUTPUT"
           echo "windows_archive_name=spkup-$version-windows-x64.zip" >> "$GITHUB_OUTPUT"
-          echo "macos_bundle_name=spkup-$version-macos-arm64" >> "$GITHUB_OUTPUT"
-          echo "macos_archive_name=spkup-$version-macos-arm64.zip" >> "$GITHUB_OUTPUT"
 
   build-windows:
     needs: release-meta
+    if: github.event_name == 'push'
     runs-on: windows-latest
 
     env:
@@ -168,42 +171,36 @@ jobs:
 
       - name: Build macOS ARM64 artifact with PyInstaller
         shell: bash
-        run: |
-          set -euo pipefail
-          rm -rf build dist
-          python -m PyInstaller --clean spkup-macos.spec
+        run: scripts/freeze-macos.sh
 
-      - name: Assert packaged executable is ARM64
+      # Developer ID and notarization when all five secrets exist. Without them, the
+      # self-signed identity. The job fails when notarization does.
+      - name: Sign spkup.app
         shell: bash
-        run: |
-          set -euo pipefail
-          file "dist/spkup.app/Contents/MacOS/spkup" | grep -q "arm64"
-
-      - name: Sign with the stable spkup identity
-        shell: bash
+        timeout-minutes: 45
         env:
+          DEVELOPER_ID_P12: ${{ secrets.DEVELOPER_ID_P12 }}
+          DEVELOPER_ID_P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
+          NOTARY_KEY: ${{ secrets.NOTARY_KEY }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
           MACOS_SIGNING_P12_BASE64: ${{ secrets.MACOS_SIGNING_P12_BASE64 }}
           MACOS_SIGNING_P12_PASSWORD: ${{ secrets.MACOS_SIGNING_P12_PASSWORD }}
         run: scripts/sign-macos.sh dist/spkup.app
 
       - name: Package macOS archive
+        id: package
         shell: bash
         run: |
           set -euo pipefail
-          cd dist
-          rm -rf "${{ needs.release-meta.outputs.macos_bundle_name }}"
-          mkdir "${{ needs.release-meta.outputs.macos_bundle_name }}"
-          cp -R spkup.app "${{ needs.release-meta.outputs.macos_bundle_name }}/"
-          ditto -c -k --keepParent \
-            "${{ needs.release-meta.outputs.macos_bundle_name }}" \
-            "${{ needs.release-meta.outputs.macos_archive_name }}"
-          test -f "${{ needs.release-meta.outputs.macos_archive_name }}"
+          name="$(scripts/package-macos.sh "${{ needs.release-meta.outputs.version }}")"
+          echo "archive_name=$name" >> "$GITHUB_OUTPUT"
 
       - name: Upload macOS release artifact
         uses: actions/upload-artifact@v7
         with:
           name: macos-arm64-release-${{ needs.release-meta.outputs.version }}
-          path: dist/${{ needs.release-meta.outputs.macos_archive_name }}
+          path: dist/${{ steps.package.outputs.archive_name }}
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
@@ -224,9 +221,13 @@ jobs:
       - release-meta
       - build-windows
       - build-macos-arm64
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
 
     steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
       - name: Download release artifacts
         uses: actions/download-artifact@v7
         with:
@@ -235,20 +236,26 @@ jobs:
           merge-multiple: true
 
       - name: Verify expected release assets
+        id: assets
         shell: bash
         run: |
           set -euo pipefail
           test -f "release-assets/${{ needs.release-meta.outputs.windows_archive_name }}"
-          test -f "release-assets/${{ needs.release-meta.outputs.macos_archive_name }}"
+          # Exactly one ZIP for the Mac: the usual name, or the notarized one.
+          test "$(ls release-assets/*-macos-arm64*.zip | wc -l)" -eq 1
+          if ls release-assets/*-notarized.zip; then
+            echo "notes=.github/notarized-release-notes.md" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Publish GitHub Release assets
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ github.ref_name }}
           name: spkup v${{ needs.release-meta.outputs.version }}
+          body_path: ${{ steps.assets.outputs.notes }}
           generate_release_notes: true
           fail_on_unmatched_files: true
           overwrite_files: true
           files: |
             release-assets/${{ needs.release-meta.outputs.windows_archive_name }}
-            release-assets/${{ needs.release-meta.outputs.macos_archive_name }}
+            release-assets/spkup-${{ needs.release-meta.outputs.version }}-macos-arm64*.zip

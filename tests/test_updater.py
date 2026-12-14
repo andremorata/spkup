@@ -2,6 +2,7 @@ import hashlib
 import io
 import os
 import plistlib
+import shutil
 import subprocess
 import sys
 import zipfile
@@ -11,6 +12,7 @@ import pytest
 
 from spkup.update_checker import ReleaseAsset, UpdateInfo
 from spkup.updater import (
+    UnknownSignerError,
     UpdateApplyError,
     build_macos_update_script,
     build_update_script,
@@ -19,6 +21,8 @@ from spkup.updater import (
     download_update_asset,
     launch_staged_update,
     mark_update_started,
+    needs_manual_install,
+    stage_update,
     validate_update_archive,
 )
 
@@ -211,35 +215,111 @@ def test_check_macos_bundle_rejects_other_identifier_or_version(tmp_path) -> Non
         check_macos_bundle(_fake_app(tmp_path / "b.app", "1.2.4"), current, "1.2.3")
 
 
-def test_check_macos_bundle_enforces_certificate_requirement(monkeypatch, tmp_path) -> None:
-    current = _fake_app(tmp_path / "current.app", "1.2.2")
-    new = _fake_app(tmp_path / "new.app", "1.2.3")
-    calls = []
-    requirement = 'identifier "dev.andremorata.spkup" and certificate leaf = H"ab"'
-
-    def fake_run(command):
-        calls.append(command)
-        return f"designated => {requirement}\n" if command[:2] == ["codesign", "-d"] else ""
-
-    monkeypatch.setattr("spkup.updater._run", fake_run)
-    check_macos_bundle(new, current, "1.2.3")
-
-    assert ["codesign", "--verify", "--deep", "--strict", f"-R={requirement}", str(new)] in calls
-
-
-def test_check_macos_bundle_skips_requirement_for_ad_hoc_install(monkeypatch, tmp_path) -> None:
-    current = _fake_app(tmp_path / "current.app", "1.2.2")
-    new = _fake_app(tmp_path / "new.app", "1.2.3")
+def _fake_codesign(monkeypatch, *, team: str = "not set", known_signer: bool = True) -> list[list[str]]:
+    """Stand in for codesign: the running app has that team, the new one a known signer or not."""
     calls = []
 
     def fake_run(command):
         calls.append(command)
-        return '# designated => cdhash H"ab"\n' if command[:2] == ["codesign", "-d"] else ""
+        if command[:2] == ["codesign", "-dv"]:
+            return f"Identifier=dev.andremorata.spkup\nTeamIdentifier={team}\n"
+        if not known_signer and any(arg.startswith("-R=") for arg in command):
+            raise UpdateApplyError("test-requirement: code failed to satisfy specified code requirement(s)")
+        return ""
 
     monkeypatch.setattr("spkup.updater._run", fake_run)
-    check_macos_bundle(new, current, "1.2.3")
+    return calls
 
-    assert not any(arg.startswith("-R=") for command in calls for arg in command)
+
+def _requirement(calls: list[list[str]]) -> str:
+    (requirement,) = [arg for command in calls for arg in command if arg.startswith("-R=")]
+    return requirement
+
+
+# "not set" is both the self-signed identity and an ad hoc build.
+@pytest.mark.parametrize("team", ["not set", "ABCDE12345"])
+def test_check_macos_bundle_accepts_only_the_two_known_signers(monkeypatch, tmp_path, team) -> None:
+    current = _fake_app(tmp_path / "current.app", "1.2.2")
+    calls = _fake_codesign(monkeypatch, team=team)
+
+    check_macos_bundle(_fake_app(tmp_path / "new.app", "1.2.3"), current, "1.2.3")
+
+    self_signed, developer_id = _requirement(calls).split(" or ")
+    assert 'certificate leaf = H"6e81321e82914d8e5c2112c1c0891139a6a0052e"' in self_signed
+    assert "anchor apple generic" in developer_id
+    assert 'certificate leaf[subject.OU] = "PUPM94MU32"' in developer_id
+    for requirement in (self_signed, developer_id):
+        assert 'identifier "dev.andremorata.spkup"' in requirement
+
+
+def test_check_macos_bundle_keeps_a_developer_id_app_on_developer_id(monkeypatch, tmp_path) -> None:
+    current = _fake_app(tmp_path / "current.app", "1.2.2")
+    calls = _fake_codesign(monkeypatch, team="PUPM94MU32")
+
+    check_macos_bundle(_fake_app(tmp_path / "new.app", "1.2.3"), current, "1.2.3")
+
+    assert "PUPM94MU32" in _requirement(calls)
+    assert "6e81321e" not in _requirement(calls)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="codesign is macOS-only")
+def test_check_macos_bundle_refuses_an_ad_hoc_update(tmp_path) -> None:
+    """The real codesign parses the requirement and refuses a build that nobody signed."""
+    apps = [_fake_app(tmp_path / f"{v}.app", v) for v in ("1.2.2", "1.2.3")]
+    for app in apps:
+        shutil.copy("/usr/bin/true", app / "Contents" / "MacOS" / "spkup")
+        info = plistlib.loads((app / "Contents" / "Info.plist").read_bytes())
+        (app / "Contents" / "Info.plist").write_bytes(
+            plistlib.dumps({**info, "CFBundleExecutable": "spkup"})
+        )
+        subprocess.run(["codesign", "--force", "--sign", "-", str(app)], check=True, capture_output=True)
+
+    with pytest.raises(UnknownSignerError, match="does not know"):
+        check_macos_bundle(apps[1], apps[0], "1.2.3")
+
+
+def _stage_macos_update(monkeypatch, tmp_path: Path, error: UpdateApplyError) -> Path:
+    def fail(*_args):
+        raise error
+
+    monkeypatch.setattr("spkup.updater.is_macos", lambda: True)
+    monkeypatch.setattr("spkup.updater.update_staging_root", lambda: tmp_path)
+    monkeypatch.setattr("spkup.updater.current_app_bundle", lambda: tmp_path / "spkup.app")
+    monkeypatch.setattr("spkup.updater.prepare_macos_update", fail)
+    zip_path = tmp_path / "update.zip"
+    zip_path.write_bytes(b"zip")
+    with pytest.raises(type(error)):
+        stage_update(_update(), zip_path)
+    return zip_path
+
+
+def test_stage_update_remembers_a_refused_signer(monkeypatch, tmp_path) -> None:
+    zip_path = _stage_macos_update(monkeypatch, tmp_path, UnknownSignerError("no"))
+
+    assert needs_manual_install("1.2.3")
+    assert not needs_manual_install("1.2.4")
+    assert not zip_path.exists()
+
+
+def test_check_macos_bundle_does_not_blame_the_signer_when_codesign_fails(monkeypatch, tmp_path) -> None:
+    current = _fake_app(tmp_path / "current.app", "1.2.2")
+
+    def fake_run(command):
+        if any(arg.startswith("-R=") for arg in command):
+            raise UpdateApplyError("codesign failed: timed out after 600 seconds")
+        return ""
+
+    monkeypatch.setattr("spkup.updater._run", fake_run)
+    with pytest.raises(UpdateApplyError, match="timed out") as caught:
+        check_macos_bundle(_fake_app(tmp_path / "new.app", "1.2.3"), current, "1.2.3")
+
+    assert not isinstance(caught.value, UnknownSignerError)
+
+
+def test_stage_update_lets_other_failures_be_tried_again(monkeypatch, tmp_path) -> None:
+    _stage_macos_update(monkeypatch, tmp_path, UpdateApplyError("disk full"))
+
+    assert not needs_manual_install("1.2.3")
 
 
 def _run_swap(tmp_path: Path, new_app_starts: bool) -> Path:
@@ -300,18 +380,3 @@ def test_mark_update_started_only_after_an_update(monkeypatch, tmp_path) -> None
     (tmp_path / "1.2.3").mkdir()
     mark_update_started("1.2.3")
     assert (tmp_path / "1.2.3" / "started").exists()
-
-
-@pytest.mark.skipif(sys.platform != "darwin", reason="sign-macos.sh is macOS-only")
-def test_sign_script_fails_in_ci_without_the_identity(tmp_path) -> None:
-    script = Path(__file__).resolve().parents[1] / "scripts" / "sign-macos.sh"
-    env = {k: v for k, v in os.environ.items() if not k.startswith("MACOS_SIGNING_")}
-    env["CI"] = "true"
-
-    result = subprocess.run(
-        ["/bin/bash", str(script), str(tmp_path / "spkup.app")],
-        env=env, capture_output=True, text=True, timeout=30,
-    )
-
-    assert result.returncode == 1
-    assert "refusing to ship an ad hoc build" in result.stderr

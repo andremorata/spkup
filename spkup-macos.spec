@@ -1,14 +1,18 @@
 """PyInstaller baseline for building the macOS ARM64 spkup release artifact.
 
-Build command:
-    pyinstaller --clean spkup-macos.spec
+Build command (fetches both MLX builds first, then checks the result):
+    scripts/freeze-macos.sh
 
 This spec omits Windows-only NVIDIA CUDA runtime collection. Transcription runs
 on the Apple GPU through mlx-whisper; faster-whisper stays bundled for its
 Silero VAD. torch is excluded: mlx-whisper only imports it in its checkpoint
-conversion script, which spkup never runs.
+conversion script, which spkup never runs. numba and llvmlite are excluded too:
+see scripts/rthook_numba.py.
+
+The bundle carries two builds of MLX: see scripts/rthook_mlx.py.
 """
 
+import os
 import sys
 from pathlib import Path
 
@@ -17,9 +21,18 @@ from PyInstaller.utils.hooks import collect_all, collect_submodules
 
 project_root = Path(SPECPATH).resolve()
 src_root = project_root / "src"
-sys.path.insert(0, str(src_root))
+sys.path[:0] = [str(src_root), str(project_root / "scripts")]
 
 from spkup import __version__
+from third_party_licenses import license_entries
+
+# SPKUP_SMOKE_BUILD=1 builds spkup-smoke.app instead: same contents, another entry point and
+# bundle id. See docs/testing.md before running it.
+smoke = os.environ.get("SPKUP_SMOKE_BUILD") == "1"
+entry_point = (
+    project_root / "scripts" / "smoke_frozen.py" if smoke else src_root / "spkup" / "__main__.py"
+)
+app_name = "spkup-smoke" if smoke else "spkup"
 
 spkup_datas, spkup_binaries, spkup_hiddenimports = collect_all("spkup")
 fw_datas, fw_binaries, fw_hiddenimports = collect_all("faster_whisper")
@@ -49,25 +62,37 @@ hiddenimports = (
 )
 
 a = Analysis(
-    [str(src_root / "spkup" / "__main__.py")],
+    [str(entry_point)],
     pathex=[str(src_root)],
     binaries=binaries,
     datas=datas,
     hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
-    runtime_hooks=[],
-    excludes=["torch"],
+    runtime_hooks=[
+        str(project_root / "scripts" / "rthook_mlx.py"),
+        str(project_root / "scripts" / "rthook_numba.py"),
+    ],
+    excludes=["torch", "numba", "llvmlite"],
     noarchive=False,
     optimize=0,
 )
+a.datas += license_entries(a.pure, a.binaries, a.datas)
+# Added after Analysis, which would rewrite the library paths of this second MLX build
+# to point at the first one.
+fast_mlx = project_root / "build" / "mlx-macos26" / "mlx"
+a.datas += [
+    (f"mlx-macos26/{path.relative_to(fast_mlx)}", str(path), "DATA")
+    for path in [*fast_mlx.glob("core.*.so"), *sorted((fast_mlx / "lib").iterdir())]
+    if path.is_file()
+]
 pyz = PYZ(a.pure)
 
 exe = EXE(
     pyz,
     a.scripts,
     [],
-    name="spkup",
+    name=app_name,
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -85,19 +110,21 @@ coll = COLLECT(
     a.datas,
     strip=False,
     upx=False,
-    name="spkup",
+    name=app_name,
 )
 
 app = BUNDLE(
     coll,
-    name="spkup.app",
+    name=f"{app_name}.app",
     icon=str(src_root / "spkup" / "resources" / "spkup.icns"),
-    bundle_identifier="dev.andremorata.spkup",
+    bundle_identifier=f"dev.andremorata.{app_name}",
     info_plist={
         "CFBundleName": "spkup",
         "CFBundleDisplayName": "spkup",
         "CFBundleShortVersionString": __version__,
         "CFBundleVersion": __version__,
+        # The highest minimum among the bundled libraries (PyQt6). check_macos_minos.py enforces it.
+        "LSMinimumSystemVersion": "14.4",
         "LSUIElement": True,
         "NSMicrophoneUsageDescription": (
             "spkup records microphone audio while the push-to-talk trigger is active."

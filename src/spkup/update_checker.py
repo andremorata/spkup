@@ -18,8 +18,10 @@ _log = logging.getLogger(__name__)
 RELEASES_API_URL = "https://api.github.com/repos/andremorata/spkup/releases"
 RELEASES_PAGE_URL = "https://github.com/andremorata/spkup/releases"
 _SEMVER_TAG_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
+# Notarized macOS builds have their own name, so that versions up to 0.7.1, which cannot
+# verify Developer ID, skip them and update to the last self-signed release first.
 _PLATFORM_ASSET_RE = re.compile(
-    r"^spkup-(\d+\.\d+\.\d+)-(windows-x64|macos-arm64)\.zip$"
+    r"^spkup-(\d+\.\d+\.\d+)-(windows-x64|macos-arm64)(?:-notarized)?\.zip$"
 )
 
 
