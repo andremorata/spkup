@@ -3,8 +3,9 @@ from __future__ import annotations
 import sys
 from unittest.mock import MagicMock, patch
 
+import pytest
 from PySide6.QtCore import QObject
-from PySide6.QtWidgets import QApplication, QSystemTrayIcon
+from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from spkup.app import App, TRIGGER_SUPPRESSION_WINDOW_S
 from spkup.config import AppConfig
@@ -141,6 +142,38 @@ def test_tray_clicks_leave_the_native_menu_in_charge_on_macos() -> None:
     app._menu.popup.assert_not_called()
     app._request_recording_start.assert_not_called()
     app._request_recording_stop.assert_not_called()
+
+
+@pytest.mark.parametrize(("shown", "next_state"), [
+    ("Stop dictation", "transcribing"),
+    ("Cancel transcription", "idle"),
+    ("Start dictation", "recording"),
+    ("Start dictation", "transcribing"),
+])
+def test_mac_menu_ignores_stale_dictation_command(monkeypatch, shown, next_state) -> None:
+    monkeypatch.setattr("spkup.app.is_macos", lambda: True)
+    app = _make_request_stub_app(
+        recording_active=shown == "Stop dictation",
+        transcribing_active=shown == "Cancel transcription",
+    )
+    app._transcriber = MagicMock()
+    app._overlay = MagicMock()
+    menu = QMenu()
+    app._dictation_action = menu.addAction("Start dictation")
+    menu.aboutToShow.connect(app._sync_dictation_action)
+    app._dictation_action.triggered.connect(app._toggle_dictation)
+    menu.aboutToShow.emit()
+    assert app._dictation_action.text() == shown
+
+    # The state changes while the same menu is open, past any trigger suppression.
+    app._recording_active = next_state == "recording"
+    app._transcribing_active = next_state == "transcribing"
+    app._dictation_action.trigger()
+
+    app._on_recording_started.assert_not_called()
+    app._on_recording_stopped.assert_not_called()
+    app._transcriber.cancel_active.assert_not_called()
+    app._transcriber.clear_retry_state.assert_not_called()
 
 
 def test_request_recording_start_ignored_during_suppression_window(monkeypatch) -> None:

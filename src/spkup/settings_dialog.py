@@ -537,6 +537,7 @@ class SettingsDialog(QDialog):
 
         # Not in AppConfig: the Run key or Login Items hold the real state.
         self._autostart_checkbox = QCheckBox()
+        self._autostart_checkbox.toggled.connect(self._on_autostart_edited)
         self.sync_autostart()
         self._autostart_checkbox.setEnabled(autostart_available())
         startup = _Card()
@@ -934,6 +935,10 @@ class SettingsDialog(QDialog):
 
     def sync_autostart(self) -> None:
         self._autostart_checkbox.setChecked(is_autostart_enabled())
+        self._autostart_edited = False
+
+    def _on_autostart_edited(self) -> None:
+        self._autostart_edited = True
 
     def select_microphone(self, spec: dict | None) -> None:
         # The tray may have discovered a new input since this window opened.
@@ -1466,7 +1471,9 @@ class SettingsDialog(QDialog):
             self._elevenlabs_key_edit.text().strip() if is_macos() else ""
         )
         autostart = self._autostart_checkbox.isChecked()
-        if autostart_available() and autostart != is_autostart_enabled():
+        # macOS can approve a pending login item after the last menu sync.
+        apply_autostart = not is_macos() or self._autostart_edited
+        if apply_autostart and autostart_available() and autostart != is_autostart_enabled():
             try:
                 if autostart:
                     enable_autostart()

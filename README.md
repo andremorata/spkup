@@ -114,7 +114,7 @@ macOS ties these permissions to the app's code signature. Release builds keep yo
 - **Start / stop recording**:
   - **Hold-to-record**: hold your hotkey (default `Ctrl+Shift+Space`) while speaking, then release.
   - **Quick-tap toggle**: tap the hotkey briefly (< 0.3 s) to start recording, and press it again to stop.
-  - On Windows, left-click the tray icon to start or stop recording. On macOS, click the menu-bar icon with either button and choose **Start dictation** or **Stop dictation**.
+  - On Windows, left-click the tray icon to start or stop recording. On macOS, click the menu-bar icon with either button and choose **Start dictation** or **Stop dictation**. If recording or transcription finishes while the menu is open, the old command does nothing. Reopen the menu for the current command.
   - Changing the push-to-talk hotkey in **Settings → General** takes effect immediately on Windows and after restarting spkup on macOS.
 - **Cancel or finish**:
   - While recording on macOS (with Accessibility), press `Esc` or click `×` on the hovered overlay to discard without transcribing, or press `Return` (`↵`), click `✓`, or press your hotkey to finish.
@@ -124,6 +124,7 @@ macOS ties these permissions to the app's code signature. Release builds keep yo
   - Recordings of 5 seconds or more that yield no speech trigger a microphone warning without overwriting your clipboard.
   - If a transcription errors or times out (300 s watchdog, with automatic CUDA → CPU fallback on Windows), use **Retry last transcription** in the tray menu.
 - **Mac windows** — While **Settings** or **Recent transcriptions** is open, use the Dock or `Cmd+Tab` to switch back to spkup. You can copy a key in another app and paste it into Settings with `Cmd+V`. Closing the last window leaves spkup running in the menu bar. `Cmd+Q` quits the app.
+- **Start on login** — If macOS asks for approval in Login Items, you can approve it while Settings is open. Saving other preferences keeps your approval.
 - **Models & memory** (**Settings → Transcription**):
   - Choose from `tiny`, `base`, `small`, `medium`, `large-v2`, `large-v3`, and `large-v3-turbo`, with approximate sizes shown and Download / Delete controls.
   - Optionally unload the model from memory after inactivity (`Never`, or `5`–`240` minutes).

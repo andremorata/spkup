@@ -186,6 +186,7 @@ read_aloud._SpeechWorker._speak_system = lambda self: os._exit(88)
 app = App.__new__(App)
 QObject.__init__(app)
 app._app = QApplication([])
+app._settings_dialog = app._update_check_worker = app._update_download_worker = None
 app._recorder = Mock()
 app._playback_mute = Mock(restore_pending=False)
 app._read_aloud = read_aloud.ReadAloud("ctrl+shift+r")

@@ -841,15 +841,26 @@ class App(QObject):
         if not is_macos() and reason == QSystemTrayIcon.ActivationReason.Trigger:
             self._toggle_dictation()
 
-    def _sync_dictation_action(self) -> None:
+    def _dictation_command(self) -> str:
         if self._recording_active or self._recording_start_pending:
-            self._dictation_action.setText("Stop dictation")
-        elif self._transcribing_active:
-            self._dictation_action.setText("Cancel transcription")
-        else:
-            self._dictation_action.setText("Start dictation")
+            return "stop"
+        if self._transcribing_active:
+            return "cancel"
+        return "start"
+
+    def _sync_dictation_action(self) -> None:
+        command = self._dictation_command()
+        self._dictation_action.setData(command)
+        self._dictation_action.setText({
+            "start": "Start dictation",
+            "stop": "Stop dictation",
+            "cancel": "Cancel transcription",
+        }[command])
 
     def _toggle_dictation(self) -> None:
+        # A recording or transcription can finish while the native menu is open.
+        if is_macos() and self._dictation_action.data() != self._dictation_command():
+            return
         if self._recording_active or self._recording_start_pending:
             self._request_recording_stop("tray")
             return

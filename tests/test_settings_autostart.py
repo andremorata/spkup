@@ -63,6 +63,27 @@ def test_save_leaves_system_alone_when_unchanged(autostart) -> None:
     disable.assert_not_called()
 
 
+@pytest.mark.parametrize("edit_after_approval", [False, True])
+def test_mac_save_respects_late_login_approval(monkeypatch, autostart, edit_after_approval):
+    monkeypatch.setattr("spkup.settings_dialog.is_macos", lambda: True)
+    state, enable, disable = autostart
+    dialog = SettingsDialog(AppConfig())
+    checkbox = dialog._autostart_checkbox
+    checkbox.click()
+    dialog.sync_autostart()  # The menu requested registration, still awaiting approval.
+    assert not checkbox.isChecked()
+    state["enabled"] = True
+    if edit_after_approval:
+        checkbox.click()
+        checkbox.click()  # Explicitly choose off even though the old snapshot was off.
+
+    dialog._on_save()
+
+    assert state["enabled"] is not edit_after_approval
+    enable.assert_not_called()
+    assert disable.call_count == int(edit_after_approval)
+
+
 def test_checkbox_disabled_when_unavailable(autostart) -> None:
     state, enable, _ = autostart
     state["available"] = False
