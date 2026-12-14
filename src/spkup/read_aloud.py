@@ -30,7 +30,7 @@ from PyQt6.QtCore import QObject, QThread, QTimer, pyqtSignal
 from spkup.accessibility import is_accessibility_trusted, request_accessibility_trust
 from spkup.config import AppConfig
 from spkup.hotkey import _MACOS_ANSI_VK, parse_hotkey
-from spkup.keychain import get_secret, key_read_warning
+from spkup.keychain import get_first_secret, key_read_warning, preferred_account
 from spkup.post_processing import request_error
 from spkup.speech_text import normalize_pt_br
 
@@ -69,6 +69,13 @@ _SPECIAL_VK = {
 _FLAG = {"shift": 1 << 17, "ctrl": 1 << 18, "alt": 1 << 19, "cmd": 1 << 20}
 _MODIFIER_MASK = sum(_FLAG.values())
 NO_SELECTION_MESSAGE = "Select some text first, then press the read-aloud shortcut."
+
+
+def elevenlabs_key_accounts(config: AppConfig) -> tuple[str, ...]:
+    preferred = preferred_account(KEYRING_USERNAME)
+    if preferred != KEYRING_USERNAME and KEYRING_USERNAME not in config.retired_key_accounts:
+        return preferred, KEYRING_USERNAME
+    return (preferred,)
 
 
 def selected_text_via_accessibility() -> str:
@@ -474,7 +481,7 @@ class ReadAloud(QObject):
         api_key = None
         if not self.config.read_aloud_use_system_voice:
             try:
-                api_key = get_secret(KEYRING_SERVICE, KEYRING_USERNAME)
+                api_key = get_first_secret(KEYRING_SERVICE, elevenlabs_key_accounts(self.config))
             except Exception:
                 if reason := key_read_warning("ElevenLabs"):
                     self.notice.emit(reason)

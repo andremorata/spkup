@@ -174,9 +174,9 @@ The project uses one single-source release version contract:
 
 The [privacy policy](https://pmr.dev/spkup/privacidade.html) and [terms of use](https://pmr.dev/spkup/termos.html) are in Portuguese. You can also open them in **Settings → About**.
 
-**AI Cleanup** warns when text leaves this device and when a remote connection uses unencrypted HTTP. **Delete saved key…** removes the API key for the selected Base URL. To use an existing key at a new address, confirm in Settings or enter the key for that address.
+**AI Cleanup** warns when text leaves this device and when a remote connection uses unencrypted HTTP. To use an existing key at a new Base URL, confirm in Settings or enter the key for that address.
 
-On macOS, **Settings → Read Aloud → Use system voice only** keeps spoken text on this device and preserves the ElevenLabs key. Use **Delete saved key…** on the same page to remove it.
+On macOS, **Settings → Read Aloud → Use system voice only** keeps spoken text on this device and preserves the ElevenLabs key. Use **Delete saved key…** in either page to remove its key. If macOS blocks removal of an older entry, spkup stops using it and shows which item to remove in Keychain Access.
 
 ---
 

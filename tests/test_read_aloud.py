@@ -432,7 +432,7 @@ def test_voice_list_worker_reports_failure(monkeypatch):
 
 def test_reading_uses_the_config_set_after_save(monkeypatch):
     workers = []
-    monkeypatch.setattr(read_aloud, "get_secret", lambda *a: None)
+    monkeypatch.setattr(read_aloud, "get_first_secret", lambda *a: None)
     monkeypatch.setattr(
         read_aloud, "_SpeechWorker", lambda *args: workers.append(args) or _FakeWorker()
     )
@@ -449,7 +449,7 @@ def test_system_voice_preference_never_reads_elevenlabs_key(monkeypatch):
 
     get = Mock(side_effect=AssertionError("The system voice requires no key"))
     speech = Mock(return_value=_FakeWorker())
-    monkeypatch.setattr(read_aloud, "get_secret", get)
+    monkeypatch.setattr(read_aloud, "get_first_secret", get)
     monkeypatch.setattr(read_aloud, "_SpeechWorker", speech)
     controller = ReadAloud("ctrl+shift+r", AppConfig(read_aloud_use_system_voice=True))
 
@@ -464,7 +464,7 @@ def test_denied_key_read_falls_back_and_notifies_once(monkeypatch):
 
     get = Mock(side_effect=RuntimeError("private error"))
     speech = Mock(return_value=_FakeWorker())
-    monkeypatch.setattr(read_aloud, "get_secret", get)
+    monkeypatch.setattr(read_aloud, "get_first_secret", get)
     monkeypatch.setattr(read_aloud, "_SpeechWorker", speech)
     controller = ReadAloud("ctrl+shift+r", AppConfig())
     notices = []

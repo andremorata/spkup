@@ -15,7 +15,7 @@ from spkup.post_processing import (
     apply_replacements,
     build_system_prompt,
     normalize_base_url,
-    openai_key_accounts,
+    pack_openai_key,
     post_process,
     warm_up,
 )
@@ -292,9 +292,54 @@ def test_new_url_cannot_read_legacy_key_or_send_text(server_factory) -> None:
         assert post_process("raw", config) == "raw"
 
     assert server.requests == []
-    kr.get_password.assert_called_once_with(
-        KEYRING_SERVICE, openai_key_accounts(server.base_url, "")[0]
+    kr.get_password.assert_not_called()
+
+
+def test_replaced_credential_is_ineligible_for_previous_worker_config(
+    monkeypatch, server_factory
+) -> None:
+    monkeypatch.setattr("spkup.keychain.is_macos", lambda: False)
+    server = server_factory(body=_reply("never"))
+    config = _config(
+        server.base_url, post_processing_provider="openai",
+        post_processing_key_url=server.base_url,
     )
+    with patch("spkup.keychain.keyring") as kr:
+        kr.get_password.return_value = pack_openai_key("https://new.example.test/v1", "new")
+        assert post_process("raw", config) == "raw"
+
+    kr.get_password.assert_called_once_with(KEYRING_SERVICE, KEYRING_USERNAME)
+    assert server.requests == []
+
+
+def test_mac_reads_approved_legacy_key_when_v2_read_is_denied(monkeypatch, server_factory) -> None:
+    monkeypatch.setattr("spkup.keychain.is_macos", lambda: True)
+    server = server_factory(body=_reply("ok"))
+    config = _config(
+        server.base_url, post_processing_provider="openai",
+        post_processing_key_url=server.base_url,
+    )
+    reasons = []
+    with patch("spkup.keychain.keyring") as kr:
+        kr.get_password.side_effect = [RuntimeError("access denied"), "legacy"]
+        assert post_process("raw", config, reasons.append) == "ok"
+    assert [call.args[1] for call in kr.get_password.call_args_list] == [
+        "openai-api-key-v2", KEYRING_USERNAME,
+    ]
+    assert reasons == [] and server.requests[0][0]["Authorization"] == "Bearer legacy"
+
+
+def test_retired_legacy_credential_cannot_be_used_even_if_readable(server_factory) -> None:
+    server = server_factory(body=_reply("never"))
+    config = _config(
+        server.base_url, post_processing_provider="openai",
+        retired_key_accounts=[KEYRING_USERNAME],
+    )
+    with patch("spkup.keychain.keyring") as kr:
+        kr.get_password.return_value = "legacy"
+        assert post_process("raw", config) == "raw"
+        kr.get_password.assert_not_called()
+    assert server.requests == []
 
 
 def test_redirect_cannot_forward_key_or_text(server_factory) -> None:

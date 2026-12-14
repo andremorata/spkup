@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import ipaddress
 import json
 import logging
@@ -12,7 +11,7 @@ import urllib.request
 from collections.abc import Callable
 
 from spkup.config import AppConfig
-from spkup.keychain import get_secret, key_read_warning
+from spkup.keychain import get_first_secret, key_read_warning, preferred_account
 
 _log = logging.getLogger(__name__)
 
@@ -20,6 +19,7 @@ TIMEOUT_SECONDS = 20
 KEYRING_SERVICE = "spkup"
 KEYRING_USERNAME = "openai-api-key"
 OPENAI_BASE_URL = "https://api.openai.com/v1"
+_BOUND_KEY_PREFIX = "spkup:openai:"
 
 
 def normalize_base_url(value: str) -> str:
@@ -49,15 +49,41 @@ def loopback_base_url(base_url: str) -> bool:
         return False
 
 
-def openai_key_accounts(base_url: str, approved_url: str) -> tuple[str, ...]:
-    """Prefer the endpoint's credential, then the legacy account at its approved URL."""
-    account = f"{KEYRING_USERNAME}-{hashlib.sha256(base_url.encode()).hexdigest()}"
+def _same_base_url(saved: str, base_url: str) -> bool:
     try:
-        if approved_url and normalize_base_url(approved_url) == base_url:
-            return account, KEYRING_USERNAME
+        return bool(saved) and normalize_base_url(saved) == base_url
     except ValueError:
-        pass
-    return (account,)
+        return False
+
+
+def openai_key_accounts(config: AppConfig, base_url: str) -> tuple[str, ...]:
+    """Only look up accounts that were approved for this Base URL."""
+    accounts = []
+    if _same_base_url(config.post_processing_key_url, base_url):
+        accounts.append(preferred_account(KEYRING_USERNAME))
+    if (
+        KEYRING_USERNAME not in config.retired_key_accounts
+        and _same_base_url(config.post_processing_approved_url, base_url)
+        and KEYRING_USERNAME not in accounts
+    ):
+        accounts.append(KEYRING_USERNAME)
+    return tuple(accounts)
+
+
+def pack_openai_key(base_url: str, key: str) -> str:
+    # Keep the binding with the credential if config persistence fails or a worker
+    # still holds its previous configuration while Settings replaces the key.
+    return _BOUND_KEY_PREFIX + json.dumps([base_url, key], separators=(",", ":"))
+
+
+def get_openai_key(config: AppConfig, base_url: str) -> str | None:
+    value = get_first_secret(KEYRING_SERVICE, openai_key_accounts(config, base_url))
+    if value is None:
+        return None
+    if not value.startswith(_BOUND_KEY_PREFIX):
+        return value if _same_base_url(config.post_processing_approved_url, base_url) else None
+    stored_url, key = json.loads(value.removeprefix(_BOUND_KEY_PREFIX))
+    return key if stored_url == base_url else None
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -144,14 +170,10 @@ def post_process(
         base_url = normalize_base_url(config.post_processing_base_url)
         headers = {"Content-Type": "application/json"}
         if provider == "openai":
-            accounts = openai_key_accounts(base_url, config.post_processing_approved_url)
             try:
-                api_key = next(
-                    (key for account in accounts if (key := get_secret(KEYRING_SERVICE, account))),
-                    None,
-                )
+                api_key = get_openai_key(config, base_url)
             except Exception:
-                reason = key_read_warning("AI Cleanup")
+                reason = key_read_warning("OpenAI-compatible API")
                 if reason and on_error is not None:
                     on_error(reason)
                 return text

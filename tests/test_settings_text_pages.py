@@ -1,12 +1,12 @@
 import sys
-from unittest.mock import patch
+from unittest.mock import DEFAULT, patch
 
 import pytest
 from PyQt6.QtCore import QObject, pyqtSignal
 from PyQt6.QtWidgets import QApplication, QLabel, QMessageBox
 
-from spkup.config import AppConfig
-from spkup.post_processing import KEYRING_SERVICE, KEYRING_USERNAME, openai_key_accounts
+from spkup.config import AppConfig, load
+from spkup.post_processing import KEYRING_SERVICE, KEYRING_USERNAME, pack_openai_key
 from spkup.settings_dialog import SettingsDialog, parse_replacements
 
 _qapp: QApplication = QApplication.instance() or QApplication(sys.argv[:1])  # type: ignore[assignment]
@@ -19,10 +19,13 @@ def dialog_factory(monkeypatch):
     monkeypatch.setattr("spkup.settings_dialog.is_downloaded", lambda model: False)
     monkeypatch.setattr("spkup.settings_dialog.save", lambda config: None)
     stored: set[str] = set()
+    written: dict[str, str] = {}
     monkeypatch.setattr("spkup.keychain.is_macos", lambda: True)
     monkeypatch.setattr("spkup.keychain._macos_item_exists", lambda _s, user: user in stored)
     with patch("spkup.keychain.keyring") as kr:
         kr.stored = stored
+        kr.set_password.side_effect = lambda _, account, value: written.update({account: value})
+        kr.get_password.side_effect = lambda _, account: written.get(account, DEFAULT)
         yield lambda config: (SettingsDialog(config), kr)
 
 
@@ -89,8 +92,9 @@ def test_api_key_written_to_keyring_and_never_to_config(dialog_factory) -> None:
     dialog._api_key_edit.setText("sk-new")
     dialog._on_save()
 
-    account = openai_key_accounts("https://example.test/v1", "")[0]
-    kr.set_password.assert_called_once_with(KEYRING_SERVICE, account, "sk-new")
+    kr.set_password.assert_called_once_with(
+        KEYRING_SERVICE, "openai-api-key-v2", pack_openai_key("https://example.test/v1", "sk-new")
+    )
     assert saved[0].post_processing_enabled is True
     assert saved[0].post_processing_provider == "openai"
     assert saved[0].post_processing_base_url == "https://example.test/v1"
@@ -137,9 +141,12 @@ def test_changed_azure_url_requires_explicit_confirmation_to_reuse_legacy_key(di
 
     with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
         dialog._on_save()
-    account = openai_key_accounts(updated, original)[0]
-    kr.get_password.assert_called_once_with(KEYRING_SERVICE, KEYRING_USERNAME)
-    kr.set_password.assert_called_once_with(KEYRING_SERVICE, account, "foundry-key")
+    assert [call.args[1] for call in kr.get_password.call_args_list] == [
+        KEYRING_USERNAME, "openai-api-key-v2",
+    ]
+    kr.set_password.assert_called_once_with(
+        KEYRING_SERVICE, "openai-api-key-v2", pack_openai_key(updated, "foundry-key")
+    )
     kr.delete_password.assert_not_called()
     assert saved[0].post_processing_approved_url == original
     assert saved[0].post_processing_base_url == updated
@@ -163,14 +170,13 @@ def test_cosmetic_azure_url_change_keeps_key_without_a_prompt(dialog_factory) ->
     assert dialog.result() == dialog.DialogCode.Accepted
 
 
-def test_delete_key_requires_confirmation_and_does_not_touch_other_urls(dialog_factory) -> None:
+def test_delete_key_requires_confirmation_and_retires_legacy_account(dialog_factory) -> None:
     endpoint = "https://foundry.example.test/openai/v1"
     dialog, kr = dialog_factory(AppConfig(
         post_processing_provider="openai", post_processing_enabled=True,
         post_processing_base_url=endpoint, post_processing_approved_url=endpoint,
     ))
-    scoped = openai_key_accounts(endpoint, "")[0]
-    kr.stored.update({KEYRING_USERNAME, scoped})
+    kr.stored.update({KEYRING_USERNAME, "openai-api-key-v2"})
     dialog._update_provider_widgets()
 
     with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.No):
@@ -180,9 +186,27 @@ def test_delete_key_requires_confirmation_and_does_not_touch_other_urls(dialog_f
     with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
         dialog._delete_openai_key_btn.click()
     assert [call.args for call in kr.delete_password.call_args_list] == [
-        (KEYRING_SERVICE, KEYRING_USERNAME), (KEYRING_SERVICE, scoped),
+        (KEYRING_SERVICE, "openai-api-key-v2"), (KEYRING_SERVICE, KEYRING_USERNAME),
     ]
     assert not dialog._delete_openai_key_btn.isEnabled()
+    assert load().retired_key_accounts == [KEYRING_USERNAME]
+
+
+def test_mac_key_delete_warns_about_remaining_legacy_item(dialog_factory) -> None:
+    dialog, kr = dialog_factory(AppConfig(post_processing_provider="openai"))
+    kr.stored.add(KEYRING_USERNAME)
+    kr.delete_password.side_effect = [None, RuntimeError("legacy account ACL")]
+    dialog._update_provider_widgets()
+
+    with (
+        patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes),
+        patch.object(QMessageBox, "warning") as warn,
+    ):
+        dialog._delete_openai_key_btn.click()
+    title, message = warn.call_args.args[1:]
+    assert title == "Keychain entry remains"
+    assert "Keychain Access" in message and "openai-api-key" in message and "spkup" in message
+    assert load().retired_key_accounts == [KEYRING_USERNAME]
 
 
 @pytest.mark.parametrize(
@@ -274,8 +298,9 @@ def test_save_blocked_when_compatible_api_has_no_key(dialog_factory) -> None:
     dialog.reject()
 
 
-def test_save_blocked_when_keyring_write_fails(dialog_factory) -> None:
+def test_save_blocked_when_windows_keyring_write_fails(monkeypatch, dialog_factory) -> None:
     dialog, kr = dialog_factory(AppConfig(post_processing_provider="openai"))
+    monkeypatch.setattr("spkup.keychain.is_macos", lambda: False)
     saved: list[AppConfig] = []
     dialog.settings_saved.connect(saved.append)
     dialog._llm_model_edit.setText("some-openai-model")
@@ -329,7 +354,7 @@ def test_elevenlabs_key_written_to_keyring_and_never_to_config(monkeypatch, dial
     dialog._read_aloud_hotkey_edit.hotkey_changed.emit("ctrl+alt+r")
     dialog._on_save()
 
-    kr.set_password.assert_called_once_with(KEYRING_SERVICE, "elevenlabs-api-key", "el-new")
+    kr.set_password.assert_called_once_with(KEYRING_SERVICE, "elevenlabs-api-key-v2", "el-new")
     assert saved[0].read_aloud_hotkey == "ctrl+alt+r"
     assert "el-new" not in repr(saved[0])
 
@@ -572,8 +597,24 @@ def test_delete_elevenlabs_key_clears_saved_key(read_aloud_dialog) -> None:
     with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
         dialog._delete_elevenlabs_key()
 
-    kr.delete_password.assert_called_once_with(KEYRING_SERVICE, "elevenlabs-api-key")
+    assert [call.args[1] for call in kr.delete_password.call_args_list] == [
+        "elevenlabs-api-key-v2", "elevenlabs-api-key",
+    ]
     assert not dialog._delete_elevenlabs_key_btn.isEnabled()
+
+
+def test_unverified_elevenlabs_key_is_kept_for_the_session(read_aloud_dialog) -> None:
+    from spkup.keychain import get_secret
+
+    dialog, kr, saved, _ = read_aloud_dialog()
+    kr.get_password.side_effect = RuntimeError("new key cannot be read")
+    dialog._elevenlabs_key_edit.setText("session-key")
+
+    with patch.object(QMessageBox, "warning") as warn:
+        dialog._on_save()
+
+    assert saved and "this session only" in warn.call_args.args[1]
+    assert get_secret(KEYRING_SERVICE, "elevenlabs-api-key-v2") == "session-key"
 
 
 def test_about_and_read_aloud_open_the_public_policy_links(read_aloud_dialog) -> None:

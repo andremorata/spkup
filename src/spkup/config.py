@@ -34,6 +34,7 @@ class AppConfig:
     post_processing_provider: str = "local"
     post_processing_base_url: str = "http://localhost:11434/v1"
     post_processing_approved_url: str = ""
+    post_processing_key_url: str = ""
     post_processing_model: str = "gemma4:e4b"
     post_processing_instructions: str = ""
     # "" sends nothing (model default); gemma4 and other thinking models are ~5x faster with "none".
@@ -48,6 +49,7 @@ class AppConfig:
     read_aloud_use_system_voice: bool = False
     # 1.0 sends no speed, as before; ElevenLabs accepts 0.7 to 1.2.
     read_aloud_speed: float = 1.0
+    retired_key_accounts: list[str] = dataclasses.field(default_factory=list)
 
 
 CONFIG_DIR = user_config_dir()
@@ -102,3 +104,12 @@ def save(config: AppConfig) -> None:
     finally:
         if temp_path is not None and temp_path.exists():
             temp_path.unlink()
+
+
+def retire_key_account(account: str) -> list[str]:
+    """Record an explicit removal even if the Settings dialog is later cancelled."""
+    config = load()
+    if account not in config.retired_key_accounts:
+        config.retired_key_accounts.append(account)
+        save(config)
+    return config.retired_key_accounts

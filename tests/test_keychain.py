@@ -78,6 +78,18 @@ def test_failed_delete_leaves_cached_key_intact(monkeypatch) -> None:
     assert keychain.get_secret("svc", "user") == "existing"
 
 
+def test_windows_api_key_keeps_the_original_account(monkeypatch) -> None:
+    kr = MagicMock()
+    monkeypatch.setattr(keychain, "keyring", kr)
+    monkeypatch.setattr(keychain, "is_macos", lambda: False)
+
+    assert keychain.save_api_secret("spkup", "openai-api-key", "key")
+    assert keychain.remove_api_secret("spkup", "openai-api-key") == ()
+
+    kr.set_password.assert_called_once_with("spkup", "openai-api-key", "key")
+    kr.delete_password.assert_called_once_with("spkup", "openai-api-key")
+
+
 def test_macos_disables_interaction_and_restores_it_after_read_failure(monkeypatch) -> None:
     import sys
     from keyring.backends import macOS

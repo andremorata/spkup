@@ -7,6 +7,7 @@ import threading
 from contextlib import contextmanager
 
 import keyring
+from keyring.errors import PasswordDeleteError
 
 from spkup.platform_support import is_macos
 
@@ -104,6 +105,40 @@ def set_secret(service: str, username: str, value: str) -> None:
         _cache[(service, username)] = value
 
 
+def preferred_account(username: str) -> str:
+    return f"{username}-v2" if is_macos() else username
+
+
+def get_first_secret(service: str, accounts: tuple[str, ...]) -> str | None:
+    failure = None
+    for account in accounts:
+        try:
+            if value := get_secret(service, account):
+                return value
+        except Exception as exc:
+            failure = exc
+    if failure is not None:
+        raise failure
+    return None
+
+
+def save_api_secret(service: str, username: str, value: str) -> bool:
+    """Store the API key, or retain it for this session if macOS cannot verify it."""
+    account = preferred_account(username)
+    if not is_macos():
+        set_secret(service, account, value)
+        return True
+    with _lock:
+        try:
+            with _keychain_access():
+                _macos_set_password(service, account, value)
+                verified = keyring.get_password(service, account) == value
+        except Exception:
+            verified = False
+        _cache[(service, account)] = value
+        return verified
+
+
 def _macos_set_password(service: str, username: str, value: str) -> None:
     from ctypes import CDLL, c_char_p, c_long, c_void_p
     from ctypes.util import find_library
@@ -145,8 +180,33 @@ def _macos_set_password(service: str, username: str, value: str) -> None:
 
 def delete_secret(service: str, username: str) -> None:
     with _lock, _keychain_access():
-        keyring.delete_password(service, username)
+        try:
+            keyring.delete_password(service, username)
+        except PasswordDeleteError as exc:
+            if not is_macos():
+                raise
+            from keyring.backends.macOS import api
+
+            if not isinstance(exc.__cause__, api.NotFound):
+                raise
         _cache[(service, username)] = None
+
+
+def remove_api_secret(service: str, username: str) -> tuple[str, ...]:
+    """Return accounts whose entries the keychain refused to delete."""
+    if not is_macos():
+        delete_secret(service, username)
+        return ()
+    remaining = []
+    for account in (preferred_account(username), username):
+        try:
+            delete_secret(service, account)
+        except Exception:
+            remaining.append(account)
+        finally:
+            with _lock:
+                _cache[(service, account)] = None
+    return tuple(remaining)
 
 
 def key_read_warning(provider: str) -> str | None:
