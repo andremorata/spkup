@@ -6,8 +6,8 @@
 
 ## What spkup is
 
-Push-to-talk speech-to-text desktop app. Hold a global hotkey (or single-click the
-tray/menu-bar icon), speak, release — the transcription lands in the clipboard.
+Push-to-talk speech-to-text desktop app. Hold a global hotkey (or use the Windows
+tray icon or macOS dictation menu), speak, release — the transcription lands in the clipboard.
 Inference runs locally with [faster-whisper](https://github.com/SYSTRAN/faster-whisper);
 no cloud, no API key.
 

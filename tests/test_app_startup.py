@@ -28,7 +28,7 @@ class _NoticeOnStart(QObject):
         pass
 
 
-def test_read_aloud_notice_during_startup_reaches_the_tray() -> None:
+def test_mac_tray_handles_startup_notice_and_dictation_actions() -> None:
     shown: list[str] = []
     # Keep deferred first-run and update dialogs out of later tests' event loops.
     with patch.object(app_module.QTimer, "singleShot"), patch.object(
@@ -47,4 +47,20 @@ def test_read_aloud_notice_during_startup_reaches_the_tray() -> None:
         app = app_module.App()
 
     assert shown == ["Read aloud needs the Accessibility permission."]
+    assert app._tray.contextMenu() is app._menu
+    app._request_recording_start = MagicMock()
+    app._request_recording_stop = MagicMock()
+    for active, pending in [(False, False), (True, False), (False, True)]:
+        app._recording_active = active
+        app._recording_start_pending = pending
+        app._menu.aboutToShow.emit()
+        expected = "Stop dictation" if active or pending else "Start dictation"
+        assert app._dictation_action.text() == expected
+        app._dictation_action.trigger()
+    app._request_recording_start.assert_called_once_with("tray")
+    assert app._request_recording_stop.call_count == 2
+    app._recording_start_pending = False
+    app._transcribing_active = True
+    app._menu.aboutToShow.emit()
+    assert app._dictation_action.text() == "Cancel transcription"
     app._tray.hide()

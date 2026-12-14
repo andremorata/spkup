@@ -1,5 +1,5 @@
 import sys
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from PySide6.QtCore import QEvent, QPointF, Qt
 from PySide6.QtGui import QMouseEvent
@@ -33,6 +33,24 @@ def test_build_recording_countdown_visual_marks_low_time_as_urgent() -> None:
 def test_build_recording_countdown_visual_clamps_bounds() -> None:
     assert build_recording_countdown_visual(999.0, 120).text == "2:00"
     assert build_recording_countdown_visual(-5.0, 120).text == "0:00"
+
+
+def test_mac_overlay_stays_visible_without_taking_focus() -> None:
+    with patch("spkup.overlay.is_macos", return_value=True):
+        overlay = OverlayWidget()
+        assert overlay.windowFlags() & Qt.WindowType.WindowDoesNotAcceptFocus
+        assert overlay.testAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        panel = overlay._panel = Mock()
+        overlay.place_near((400, 300, 1, 18))
+        panel.setFrameTopLeftPoint_.assert_called_once()
+        overlay.show_state(OverlayState.RECORDING)
+        panel.setIgnoresMouseEvents_.assert_called_with(False)
+        panel.orderFrontRegardless.assert_called_once()
+        overlay.show_state(OverlayState.TRANSCRIBING)
+        panel.setIgnoresMouseEvents_.assert_called_with(True)
+        overlay.show_state(OverlayState.HIDDEN)
+        overlay._tick()
+        panel.orderOut_.assert_called_once_with(None)
 
 
 def test_hidden_state_clears_recording_countdown_visual() -> None:

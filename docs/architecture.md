@@ -13,7 +13,7 @@ spkup is a single-process desktop application for Windows 11 x64 and Apple Silic
 - **Inference:** runs on a QThread worker. Windows uses faster-whisper (CTranslate2) on CUDA. Apple Silicon uses mlx-whisper on the GPU, with faster-whisper's Silero VAD trimming silence first (`platform_support.uses_mlx_engine`)
 - **GPU runtime packaging:** Windows release bundles include NVIDIA CUDA/cuDNN wheel DLLs and fail packaging validation if critical DLLs are missing
 - **Audio:** sounddevice (PortAudio) — 16 kHz mono float32, stays in memory as numpy arrays
-- **Hotkey:** pynput — background thread, marshalled to Qt main thread via QMetaObject. On macOS the global hotkey requires the **Input Monitoring** TCC grant (Privacy & Security → Privacy → Input Monitoring); `accessibility.py` detects the missing grant and guides the user, while the tray left-click stays available as a no-permission trigger
+- **Hotkey:** pynput — background thread, marshalled to Qt main thread via QMetaObject. On macOS the global hotkey requires the **Input Monitoring** TCC grant (Privacy & Security → Privacy → Input Monitoring); `accessibility.py` detects the missing grant and guides the user, while **Start dictation** in the menu stays available without Input Monitoring
 - **Persistence:** platform paths from `platform_support.py`
   - Windows: `%APPDATA%/spkup/config.json`, `%LOCALAPPDATA%/spkup/models`, `%LOCALAPPDATA%/spkup/updates`
   - macOS: `~/Library/Application Support/spkup/config.json`, `~/Library/Caches/spkup/models` (MLX weights under `mlx-<size>/`), `~/Library/Caches/spkup/updates`
@@ -27,8 +27,8 @@ spkup is a single-process desktop application for Windows 11 x64 and Apple Silic
 flowchart TD
     User([User]) -- holds/releases hotkey --> HK[HotkeyListener\npynput thread]
     HK -- recording_started\nrecording_stopped --> App[App\nQt main thread]
-  User -- single left-click tray icon --> TI[System Tray\nQSystemTrayIcon]
-  TI -- activated Trigger --> App
+  User -- tray click or menu command --> TI[System Tray\nQSystemTrayIcon]
+  TI -- toggle dictation --> App
     App -- start / stop --> REC[AudioRecorder\nsounddevice]
     REC -- recording_finished\nnp.ndarray --> App
     App -- transcribe --> TR[Transcriber\nQObject facade]
@@ -67,12 +67,12 @@ flowchart TD
 | `transcriber.py` | `_TranscriptionWorker` | QThread worker; lazy model load; faster-whisper inference, or VAD + mlx-whisper on Apple Silicon; passes the vocabulary as `initial_prompt` (and `hotwords` on faster-whisper); then runs LLM post-processing (if enabled and the text has 15 words or more, announced by `post_processing_started`) and the replacements on the same thread; emits result or error. `warm_up(config)` loads Whisper, the VAD and the local LLM from a plain thread when recording starts |
 | `post_processing.py` | `post_process`, `apply_replacements` | OpenAI-compatible `POST {base_url}/chat/completions` via `urllib` (20 s timeout); returns the raw text on failure. Looks up the key for the normalized Base URL and rejects redirects. Whole-word, case-insensitive replacements |
 | `model_manager.py` | `ModelManager` | Cache dir management; `is_downloaded`; `repo_id` picks the CTranslate2 or MLX repo for the platform engine; `_ModelDownloadWorker` downloads public Hugging Face models anonymously. Package initialization disables Hub telemetry and implicit tokens before any Hub import |
-| `overlay.py` | `OverlayWidget` | Frameless always-on-top pill, placed just above the text caret (`place_near`) or in the configured corner. RECORDING draws a still bell-shaped waveform from the recorder's live level next to the red dot, and swaps the dot for a countdown in the last 10 s. On macOS, hovering it (cursor polled on the 16 ms tick) shows cancel / elapsed time / finish with shortcut tooltips, and it takes clicks only while recording; Windows stays click-through. TRANSCRIBING / POLISHING name the current stage; DONE ("Copied") / PASTED / ERROR show a glyph and label. Width morphs between states; the overlay fades in and out |
+| `overlay.py` | `OverlayWidget` | Frameless always-on-top pill, placed just above the text caret (`place_near`) or in the configured corner. RECORDING draws a still bell-shaped waveform from the recorder's live level next to the red dot, and swaps the dot for a countdown in the last 10 s. On macOS, hovering it (cursor polled on the 16 ms tick) shows cancel / elapsed time / finish with shortcut tooltips, and an AppKit nonactivating panel accepts clicks only while recording. Windows stays click-through. TRANSCRIBING / POLISHING name the current stage; DONE ("Copied") / PASTED / ERROR show a glyph and label. Width morphs between states; the overlay fades in and out |
 | `read_aloud.py` | `ReadAloud`, `_SpeechWorker` | macOS-only. An `NSEvent` global key-down monitor (main thread) toggles reading on `read_aloud_hotkey` and stops on Esc. Gets the selection from the Accessibility API (`kAXSelectedTextAttribute`), or posts Cmd+C, polls `NSPasteboard.changeCount` on a `QTimer` and restores the previous clipboard in the same tick it sees the copy, so a later write (a dictation) is never overwritten. A copy that lands up to 2 s after the 0.5 s timeout, or after Esc, is still undone. `_SpeechWorker` rewrites the text with `normalize_pt_br` and streams ElevenLabs PCM (`read_aloud_elevenlabs_voice_id`, `eleven_flash_v2_5`, `voice_settings.speed` when the speed is not 1.0) into a `sounddevice.RawOutputStream`; in system-only mode, without a readable key, or when the request fails before audio starts, it runs `say -v <read_aloud_system_voice> [-r <175 × speed>]`. Prefers the `elevenlabs-api-key-v2` account in the macOS Keychain. `list_system_voices` parses `say -v ?` for pt_BR voices; `VoiceListWorker` fetches `GET /v1/voices` for Settings |
 | `speech_text.py` | `normalize_pt_br` | Pure function. Rewrites pt-BR money (`R$ 27,80`), dates, `15h28`, versions (`v1.03`), decimals, percentages, ordinals and `#261` the way a person reads them, before the ElevenLabs request. Integers and acronyms stay as written; ElevenLabs `apply_text_normalization` is not used because it reads `#261` as "hashtag" |
 | `clipboard.py` | `copy_to_clipboard`, `paste_clipboard` | `QApplication.clipboard().setText()` — Unicode-safe; `paste_clipboard` posts Cmd+V through pynput's `Controller` |
-| `app.py` | `App` | `QApplication` + `QSystemTrayIcon`; instantiates all components; wires all signals; owns tray click recording toggle, trigger suppression, and the single `_cancel_active_transcription` entry point that discards an in-progress transcription (used today by the hotkey/tray start-trigger routing during the transcribing state, and reserved for a future overlay cancel button) |
-| `settings_dialog.py` | `SettingsDialog` | Sidebar with pages of grouped rows: General (hotkey, microphone, playback mute, overlay position, start on login, updates), Transcription (model, device, compute type, idle unload), Vocabulary (vocabulary, replacements), AI Cleanup (LLM post-processing, OpenAI key written to `keyring`), on macOS Read Aloud (shortcut, ElevenLabs key written to `keyring`, ElevenLabs voice, system voice and speed, each list loaded only when its picker opens, and a Test voice button that runs a `_SpeechWorker`), and About (versions, release notes link, Check now / Update, which it asks `App` for through signals); reinitializes components on save |
+| `app.py` | `App` | `QApplication` + `QSystemTrayIcon`; instantiates all components; wires all signals; owns the tray recording toggle, trigger suppression, and the single `_cancel_active_transcription` entry point that discards an in-progress transcription (used today by the hotkey/tray start-trigger routing during the transcribing state, and reserved for a future overlay cancel button) |
+| `settings_dialog.py` | `SettingsDialog` | Sidebar with pages of grouped rows: General (hotkey, microphone, playback mute, overlay position, start on login, updates), Transcription (model, device, compute type, idle unload), Vocabulary (vocabulary, replacements), AI Cleanup (LLM post-processing, OpenAI key written to `keyring`), on macOS Read Aloud (shortcut, ElevenLabs key written to `keyring`, ElevenLabs voice, system voice and speed, each list loaded only when its picker opens, and a Test voice button that runs a `_SpeechWorker`), and About (versions, release notes link, Check now / Update, which it asks `App` for through signals); applies changes on save |
 | `settings_workers.py` | `SettingsWorkers` | Keeps pending Settings workers alive across dialog openings. Blocks a second model download until the first worker finishes. |
 | `transcription_history.py` | `TranscriptionHistory` | Session-scoped in-memory store of the last 5 completed transcriptions |
 | `transcription_history.py` | `TranscriptionHistoryEntry` | Immutable history item with stable session-local id and text |
@@ -123,8 +123,8 @@ Return (macOS, Accessibility) or overlay ✓
   → HotkeyListener.finish_requested / OverlayWidget.finish_requested
     → same path as "Hotkey released"
 
-Tray left-click
-  → QSystemTrayIcon.activated(Trigger)
+Windows tray left-click or macOS menu action
+  → QSystemTrayIcon.activated(Trigger) on Windows or QAction.triggered on macOS
     → App toggles recording through the same start / stop request helpers used by the hotkey
 
 Recording stop / cancel / error / transcription finalize
@@ -164,7 +164,7 @@ Tray action "Recent transcriptions"
   → App._show_transcription_history()
     → TranscriptionHistory.list_entries()
     → TranscriptionHistoryWindow.set_entries(entries)
-    → TranscriptionHistoryWindow.show_window()
+    → App._show_window(history)
 
 History window delete
   → delete_requested(entry_id)
@@ -211,6 +211,13 @@ Startup update check
 
 **Rule:** No `QWidget` or `QApplication` method is ever called from a non-Qt thread.
 
+On macOS, Settings and Recent transcriptions are non-modal Qt windows. Opening either
+sets the AppKit activation policy to Regular. Closing the last restores Accessory,
+even during dictation. The overlay never changes this policy. A shared Edit menu
+targets the focused field. Settings keeps a single draft until Save or Cancel.
+Saving updates the existing transcriber so a running job keeps its signals and
+watchdog. The next transcription reads the new model settings.
+
 Settings disconnects UI callbacks on close and hands running voice and model download
 workers to a process-wide owner. Its queued `QThread.finished` slot releases them on
 the Qt thread. Voice preview sets its stop flag immediately. Closing the buffered
@@ -218,7 +225,7 @@ HTTP response and calling `terminate()` on a cancelled model download can each
 block, so these calls run on daemon threads. The voice list ignores interrupted results.
 
 After `aboutToQuit` cleanup and the return of `QApplication.exec()`, pending Settings
-workers share a 500 ms shutdown deadline. If one is still running, the app logs a
+and update workers share a 500 ms shutdown deadline. If one is still running, the app logs a
 warning and calls `os._exit` with Qt's exit code. This fallback skips Python finalizers
 to avoid destroying a running `QThread` during interpreter teardown.
 

@@ -94,6 +94,7 @@ def _make_stub_app(
     app._tray = MagicMock()
     app._listener = MagicMock()
     app._listener_active = False
+    app._settings_dialog = app._update_check_worker = app._update_download_worker = None
 
     return app, controller  # type: ignore[return-value]
 

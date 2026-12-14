@@ -155,10 +155,6 @@ class OverlayWidget(QWidget):
         self._capsule_w = float(_CAPSULE_H)
         self._phase_started = time.monotonic()
 
-        # On macOS, Qt.WindowType.Tool windows are tied to the owning app
-        # being frontmost. spkup is a menu-bar app that never becomes frontmost,
-        # so a Tool window would never display. Use a plain frameless top-level
-        # window instead; it only takes mouse input while recording.
         if is_macos():
             self.setWindowFlags(
                 Qt.WindowType.FramelessWindowHint
@@ -188,7 +184,37 @@ class OverlayWidget(QWidget):
         self._hide_timer.setSingleShot(True)
         self._hide_timer.timeout.connect(self._do_hide)
 
+        self._panel = None
+        if QApplication.platformName() == "cocoa":
+            # AppKit needs NonactivatingPanel at creation time, before Qt shows the view.
+            import objc
+            from AppKit import (
+                NSBackingStoreBuffered, NSColor, NSModalPanelWindowLevel, NSPanel,
+                NSWindowCollectionBehaviorFullScreenAuxiliary,
+                NSWindowCollectionBehaviorMoveToActiveSpace, NSWindowStyleMaskNonactivatingPanel,
+            )
+
+            self._panel = NSPanel.alloc().initWithContentRect_styleMask_backing_defer_(
+                ((0, 0), (_WIN_W, _WIN_H)), NSWindowStyleMaskNonactivatingPanel,
+                NSBackingStoreBuffered, False,
+            )
+            self._panel.setHidesOnDeactivate_(False)
+            self._panel.setOpaque_(False)
+            self._panel.setBackgroundColor_(NSColor.clearColor())
+            self._panel.setHasShadow_(False)
+            self._panel.setLevel_(NSModalPanelWindowLevel)
+            self._panel.setCollectionBehavior_(
+                NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorMoveToActiveSpace
+            )
+            self._panel.contentView().addSubview_(objc.objc_object(c_void_p=int(self.winId())))
         self._reposition()
+
+    def _move_overlay(self, x: int, y: int) -> None:
+        if self._panel is None:
+            self.move(x, y)
+        else:
+            # AppKit's origin is the bottom left of the primary screen.
+            self._panel.setFrameTopLeftPoint_((x, QApplication.primaryScreen().size().height() - y))
 
     # ---------- Public API ----------
 
@@ -230,7 +256,7 @@ class OverlayWidget(QWidget):
         left = center_x - _WIN_W / 2
         left = min(max(left, avail.left()), avail.right() - _WIN_W)
         top = min(max(top, avail.top()), avail.bottom() - _WIN_H)
-        self.move(int(left), int(top))
+        self._move_overlay(int(left), int(top))
 
     def show_state(self, state: OverlayState) -> None:
         """Transition to *state*, managing fade, morph and auto-hide."""
@@ -255,6 +281,8 @@ class OverlayWidget(QWidget):
         self._phase_started = time.monotonic()
         self._painted_state = state
         self.show()
+        if self._panel is not None:
+            self._panel.orderFrontRegardless()
         self._tick_timer.start()
 
         if state in _HIDE_DELAY_MS:
@@ -263,6 +291,8 @@ class OverlayWidget(QWidget):
     # ---------- Internals ----------
 
     def _set_mouse_input(self, enabled: bool) -> None:
+        if self._panel is not None:
+            self._panel.setIgnoresMouseEvents_(not enabled)
         if is_macos():
             self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, not enabled)
 
@@ -287,6 +317,8 @@ class OverlayWidget(QWidget):
                 self._tick_timer.stop()
                 self._painted_state = OverlayState.HIDDEN
                 self.hide()
+                if self._panel is not None:
+                    self._panel.orderOut_(None)
                 return
         else:
             self._opacity = min(1.0, self._opacity + 0.15)
@@ -628,4 +660,4 @@ class OverlayWidget(QWidget):
         else:
             x, y = cx, avail.bottom() - h - _MARGIN
 
-        self.move(x, y)
+        self._move_overlay(x, y)
