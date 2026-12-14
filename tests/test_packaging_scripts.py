@@ -153,3 +153,11 @@ def test_licenses_fail_the_build_on_an_unknown_native_library(monkeypatch, tmp_p
 
     with pytest.raises(SystemExit, match="libnewcodec"):
         _licenses(monkeypatch, tmp_path, library, library, "av.dist-info/LICENSE")
+
+
+def test_hardened_runtime_exceptions_stay_at_the_two_the_app_needs() -> None:
+    """disable-library-validation belongs only in the ad hoc signature of a local smoke build."""
+    assert plistlib.loads((SCRIPTS / "spkup.entitlements").read_bytes()) == {
+        "com.apple.security.device.audio-input": True,
+        "com.apple.security.automation.apple-events": True,
+    }
