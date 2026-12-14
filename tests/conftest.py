@@ -46,6 +46,7 @@ def _no_real_keychain(monkeypatch):
 
     monkeypatch.setattr(spkup.keychain, "_cache", {})
     monkeypatch.setattr(spkup.keychain, "_read_warnings", set())
+    monkeypatch.setattr(spkup.keychain, "_unreadable", set())
     monkeypatch.setattr(spkup.keychain, "_keychain_access", nullcontext)
     monkeypatch.setattr(spkup.keychain, "_macos_item_exists", lambda *_args: False)
     monkeypatch.setattr(

@@ -242,13 +242,15 @@ Startup update check
 | `read_aloud_system_voice` | `"Luciana (Enhanced)"` | macOS only. `say -v` voice; a missing voice falls back to the default voice |
 | `read_aloud_use_system_voice` | `False` | macOS only. When enabled, readings and voice previews use macOS without accessing the ElevenLabs key |
 | `read_aloud_speed` | `1.0` | macOS only. Clamped to 0.7–1.2. ElevenLabs gets it as `voice_settings.speed`, `say` as `-r` 175 × speed. 1.0 sends neither, as before |
-| `retired_key_accounts` | `[]` | Legacy macOS accounts the user removed in Settings. Recorded even if macOS refuses to delete the underlying item |
+| `retired_key_accounts` | `[]` | Legacy and `-v2` macOS accounts disabled by a confirmed removal. A verified replacement reactivates only the `-v2` account |
 
-API keys live in the macOS Keychain or Windows Credential Manager. The OpenAI-compatible key is bound to the normalized scheme, host, port and path. Settings asks for consent before reusing it at a new address.
+API keys live in the macOS Keychain or Windows Credential Manager. The OpenAI-compatible key is bound to the normalized scheme, host, port and path. Migration approves only a previously configured OpenAI-compatible address, recording an empty approval for Local. Settings shows the old and new addresses before reusing a key. AI Cleanup skips proxies for localhost, loopback and unspecified addresses, including warm-up requests. Remote requests keep the configured proxy. Neither path follows redirects.
 
 On macOS, new entries use the fixed accounts `openai-api-key-v2` and `elevenlabs-api-key-v2`, under service `spkup`. Reads prefer the new account and fall back to the legacy account when it is eligible. The OpenAI-compatible legacy key is eligible only at its approved URL. Every operation disables Keychain interaction. If neither account is readable, the app falls back to raw text or the system voice and asks for the key again once per session. After writing to the new account, the app reads it back. If it cannot verify the write, the just-entered key is available for the current session.
 
-Confirmed removal tries both macOS accounts and disables legacy access across restarts. If the Keychain refuses to delete an old item, Settings identifies it so the user can delete it in Keychain Access. Windows continues using the existing credential account.
+Confirmed removal disables both macOS accounts immediately in the running configuration and on disk, even if the user cancels Settings or changes microphones afterward. For each entry macOS refuses to delete, spkup attempts to overwrite the value with `spkup:removed` and checks the result by reading it back without interaction. This marker is never used as a credential. Settings names each remaining entry for manual removal in Keychain Access and warns that the key might remain if verification failed. Only a verified new key reactivates the `-v2` account across restarts.
+
+Windows keeps the existing credential account. Saving a new or reused key replaces its value with the key and Base URL together and clears the legacy approval. A downgrade to 0.7.1 then requires re-entering the key.
 
 The recorder releases its chunks once it hands off the combined audio array. The transcriber releases its retry copy after success or cancellation and retains it after a failed transcription for **Retry last transcription**.
 

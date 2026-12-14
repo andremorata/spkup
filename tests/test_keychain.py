@@ -84,10 +84,26 @@ def test_windows_api_key_keeps_the_original_account(monkeypatch) -> None:
     monkeypatch.setattr(keychain, "is_macos", lambda: False)
 
     assert keychain.save_api_secret("spkup", "openai-api-key", "key")
-    assert keychain.remove_api_secret("spkup", "openai-api-key") == ()
+    assert keychain.remove_api_secret("spkup", "openai-api-key") == {}
 
     kr.set_password.assert_called_once_with("spkup", "openai-api-key", "key")
     kr.delete_password.assert_called_once_with("spkup", "openai-api-key")
+
+
+def test_removal_marker_is_never_a_credential(monkeypatch) -> None:
+    monkeypatch.setattr(keychain.keyring, "get_password", lambda *_: "spkup:removed")
+    assert keychain.get_first_secret("spkup", ("elevenlabs-api-key-v2", "elevenlabs-api-key")) is None
+
+
+def test_marker_read_failure_is_not_reported_as_verified(monkeypatch) -> None:
+    kr = MagicMock()
+    monkeypatch.setattr(keychain, "keyring", kr)
+    monkeypatch.setattr(keychain, "is_macos", lambda: True)
+    kr.delete_password.side_effect = RuntimeError("denied")
+    kr.get_password.side_effect = [RuntimeError("denied"), "spkup:removed"]
+    assert keychain.remove_api_secret("spkup", "openai-api-key") == {
+        "openai-api-key-v2": False, "openai-api-key": True,
+    }
 
 
 def test_macos_disables_interaction_and_restores_it_after_read_failure(monkeypatch) -> None:

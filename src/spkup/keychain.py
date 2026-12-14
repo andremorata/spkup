@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import threading
+from collections.abc import Iterator
 from contextlib import contextmanager
 
 import keyring
@@ -15,6 +16,8 @@ _log = logging.getLogger(__name__)
 _cache: dict[tuple[str, str], str | None] = {}
 _lock = threading.Lock()
 _read_warnings: set[str] = set()
+_unreadable: set[tuple[str, str]] = set()
+_REMOVED = "spkup:removed"
 
 
 @contextmanager
@@ -70,12 +73,14 @@ def _macos_item_exists(service: str, username: str) -> bool:
     return status == 0
 
 
-def has_secret(service: str, username: str) -> bool:
+def has_secret(service: str, username: str, *, usable_only: bool = False) -> bool:
     """Return True when a secret is stored, without reading its value on macOS."""
     try:
         with _lock:
             if (service, username) in _cache:
                 return _cache[(service, username)] is not None
+            if usable_only and (service, username) in _unreadable:
+                return False
             with _keychain_access():
                 if is_macos():
                     return _macos_item_exists(service, username)
@@ -90,8 +95,15 @@ def get_secret(service: str, username: str) -> str | None:
     with _lock:
         if (service, username) in _cache:
             return _cache[(service, username)]
-        with _keychain_access():
-            value = keyring.get_password(service, username)
+        try:
+            with _keychain_access():
+                value = keyring.get_password(service, username)
+        except Exception:
+            _unreadable.add((service, username))
+            raise
+        _unreadable.discard((service, username))
+        if value == _REMOVED:
+            value = None
         _cache[(service, username)] = value
         return value
 
@@ -109,17 +121,32 @@ def preferred_account(username: str) -> str:
     return f"{username}-v2" if is_macos() else username
 
 
-def get_first_secret(service: str, accounts: tuple[str, ...]) -> str | None:
+def api_key_accounts(service: str, username: str, retired: list[str]) -> tuple[str, ...]:
+    preferred = preferred_account(username)
+    with _lock:
+        # Removal clears the cache. A later re-entry can supply a session-only key
+        # without allowing a retired credential to be read again after restart.
+        use_preferred = preferred not in retired or bool(_cache.get((service, preferred)))
+    accounts = (preferred,) if use_preferred else ()
+    if preferred != username and username not in retired:
+        accounts += (username,)
+    return accounts
+
+
+def iter_secrets(service: str, accounts: tuple[str, ...]) -> Iterator[str]:
     failure = None
     for account in accounts:
         try:
             if value := get_secret(service, account):
-                return value
+                yield value
         except Exception as exc:
             failure = exc
     if failure is not None:
         raise failure
-    return None
+
+
+def get_first_secret(service: str, accounts: tuple[str, ...]) -> str | None:
+    return next(iter_secrets(service, accounts), None)
 
 
 def save_api_secret(service: str, username: str, value: str) -> bool:
@@ -166,7 +193,7 @@ def _macos_set_password(service: str, username: str, value: str) -> None:
         # keyring's macOS setter deletes before adding. An update keeps the old
         # key intact if the Keychain refuses an overwrite.
         status = update(query, changes)
-        if status == api.error.item_not_found:
+        if status == api.error.item_not_found and value != _REMOVED:
             item = api.create_query(**fields, kSecValueData=data)
             try:
                 status = api.SecItemAdd(item, None)
@@ -192,21 +219,27 @@ def delete_secret(service: str, username: str) -> None:
         _cache[(service, username)] = None
 
 
-def remove_api_secret(service: str, username: str) -> tuple[str, ...]:
-    """Return accounts whose entries the keychain refused to delete."""
+def remove_api_secret(service: str, username: str) -> dict[str, bool]:
+    """Map undeletable accounts to whether a non-secret replacement was verified."""
     if not is_macos():
         delete_secret(service, username)
-        return ()
-    remaining = []
+        return {}
+    remaining = {}
     for account in (preferred_account(username), username):
         try:
             delete_secret(service, account)
         except Exception:
-            remaining.append(account)
+            # Only after a confirmed deletion. An empty value can leave the key intact.
+            try:
+                with _lock, _keychain_access():
+                    _macos_set_password(service, account, _REMOVED)
+                    remaining[account] = keyring.get_password(service, account) == _REMOVED
+            except Exception:
+                remaining[account] = False
         finally:
             with _lock:
                 _cache[(service, account)] = None
-    return tuple(remaining)
+    return remaining
 
 
 def key_read_warning(provider: str) -> str | None:

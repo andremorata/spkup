@@ -6,6 +6,21 @@ and the source `__version__`.
 
 ## [Unreleased]
 
+### Added
+- Settings can remove saved API keys and links to the privacy policy and terms of use.
+- Read Aloud on macOS can use only the system voice while keeping the ElevenLabs key.
+
+### Changed
+- AI Cleanup asks before reusing a key at another Base URL and warns when Local sends text off the device or over unencrypted HTTP to another machine.
+- Windows stores the Base URL with the key in Credential Manager. If you return to 0.7.1 after saving or reusing a key in this version, enter it again.
+- macOS uses the Keychain without password prompts. If a saved key is inaccessible after an update, enter it again in Settings.
+- Public model downloads disable Hugging Face telemetry and implicit authentication.
+- spkup releases recorded audio after successful transcription and keeps it available for retry after a failure.
+
+### Fixed
+- AI Cleanup bypasses proxies for on-device services and rejects redirects.
+- AI Cleanup and Read Aloud omit service error messages from logs.
+
 ## [0.7.1] — 2026-12-11
 
 ### Fixed

@@ -30,7 +30,7 @@ from PyQt6.QtCore import QObject, QThread, QTimer, pyqtSignal
 from spkup.accessibility import is_accessibility_trusted, request_accessibility_trust
 from spkup.config import AppConfig
 from spkup.hotkey import _MACOS_ANSI_VK, parse_hotkey
-from spkup.keychain import get_first_secret, key_read_warning, preferred_account
+from spkup.keychain import api_key_accounts, get_first_secret, key_read_warning
 from spkup.post_processing import request_error
 from spkup.speech_text import normalize_pt_br
 
@@ -72,10 +72,7 @@ NO_SELECTION_MESSAGE = "Select some text first, then press the read-aloud shortc
 
 
 def elevenlabs_key_accounts(config: AppConfig) -> tuple[str, ...]:
-    preferred = preferred_account(KEYRING_USERNAME)
-    if preferred != KEYRING_USERNAME and KEYRING_USERNAME not in config.retired_key_accounts:
-        return preferred, KEYRING_USERNAME
-    return (preferred,)
+    return api_key_accounts(KEYRING_SERVICE, KEYRING_USERNAME, config.retired_key_accounts)
 
 
 def selected_text_via_accessibility() -> str:

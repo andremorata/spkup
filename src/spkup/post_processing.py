@@ -11,7 +11,7 @@ import urllib.request
 from collections.abc import Callable
 
 from spkup.config import AppConfig
-from spkup.keychain import get_first_secret, key_read_warning, preferred_account
+from spkup.keychain import api_key_accounts, iter_secrets, key_read_warning, preferred_account
 
 _log = logging.getLogger(__name__)
 
@@ -44,7 +44,8 @@ def loopback_base_url(base_url: str) -> bool:
     if host in ("localhost", "localhost."):
         return True
     try:
-        return ipaddress.ip_address(host).is_loopback
+        address = ipaddress.ip_address(host)
+        return address.is_loopback or address.is_unspecified
     except ValueError:
         return False
 
@@ -58,11 +59,13 @@ def _same_base_url(saved: str, base_url: str) -> bool:
 
 def openai_key_accounts(config: AppConfig, base_url: str) -> tuple[str, ...]:
     """Only look up accounts that were approved for this Base URL."""
+    eligible = api_key_accounts(KEYRING_SERVICE, KEYRING_USERNAME, config.retired_key_accounts)
+    preferred = preferred_account(KEYRING_USERNAME)
     accounts = []
-    if _same_base_url(config.post_processing_key_url, base_url):
-        accounts.append(preferred_account(KEYRING_USERNAME))
+    if preferred in eligible and _same_base_url(config.post_processing_key_url, base_url):
+        accounts.append(preferred)
     if (
-        KEYRING_USERNAME not in config.retired_key_accounts
+        KEYRING_USERNAME in eligible
         and _same_base_url(config.post_processing_approved_url, base_url)
         and KEYRING_USERNAME not in accounts
     ):
@@ -77,13 +80,14 @@ def pack_openai_key(base_url: str, key: str) -> str:
 
 
 def get_openai_key(config: AppConfig, base_url: str) -> str | None:
-    value = get_first_secret(KEYRING_SERVICE, openai_key_accounts(config, base_url))
-    if value is None:
-        return None
-    if not value.startswith(_BOUND_KEY_PREFIX):
-        return value if _same_base_url(config.post_processing_approved_url, base_url) else None
-    stored_url, key = json.loads(value.removeprefix(_BOUND_KEY_PREFIX))
-    return key if stored_url == base_url else None
+    for value in iter_secrets(KEYRING_SERVICE, openai_key_accounts(config, base_url)):
+        if value.startswith(_BOUND_KEY_PREFIX):
+            stored_url, key = json.loads(value.removeprefix(_BOUND_KEY_PREFIX))
+            if stored_url == base_url:
+                return key
+        elif _same_base_url(config.post_processing_approved_url, base_url):
+            return value
+    return None
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -93,6 +97,12 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 _opener = urllib.request.build_opener(_NoRedirect())
+_direct = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+
+
+def _open(request: urllib.request.Request):
+    opener = _direct if loopback_base_url(request.full_url) else _opener
+    return opener.open(request, timeout=TIMEOUT_SECONDS)
 
 _THINK_BLOCK = re.compile(r"<think>.*?</think>", re.DOTALL)
 
@@ -150,7 +160,7 @@ def warm_up(config: AppConfig) -> None:
             data=json.dumps(body).encode("utf-8"),
             headers={"Content-Type": "application/json"},
         )
-        with _opener.open(request, timeout=TIMEOUT_SECONDS) as response:
+        with _open(request) as response:
             response.read()
     except Exception as exc:  # the real call reports failures to the user
         _log.warning("Post-processing warm-up failed: %s", request_error(exc))
@@ -202,7 +212,7 @@ def post_process(
             data=json.dumps(body).encode("utf-8"),
             headers=headers,
         )
-        with _opener.open(request, timeout=TIMEOUT_SECONDS) as response:
+        with _open(request) as response:
             reply = json.loads(response.read())["choices"][0]["message"]["content"]
         cleaned = _THINK_BLOCK.sub("", reply).strip()
         if not cleaned:

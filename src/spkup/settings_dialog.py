@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import dataclasses
+import html
 import time
 from typing import cast
 
@@ -33,7 +34,7 @@ from spkup.autostart import (
     enable_autostart,
     is_autostart_enabled,
 )
-from spkup.config import AppConfig, retire_key_account, save
+from spkup.config import AppConfig, retire_key_accounts, save
 from spkup.hotkey import parse_hotkey
 from spkup.keychain import (
     get_first_secret,
@@ -380,7 +381,7 @@ class SettingsDialog(QDialog):
         self.setMinimumSize(700, 480)
         self.setStyleSheet(_stylesheet(self.palette()))
 
-        # Work on a copy so Cancel discards all changes
+        # Cancel discards draft settings. Confirmed removals update the shared list immediately.
         self._config = dataclasses.replace(config)
         self._download_worker: _ModelDownloadWorker | None = None
         self._progress_dlg: QProgressDialog | None = None
@@ -797,9 +798,8 @@ class SettingsDialog(QDialog):
         self._elevenlabs_key_edit.setFixedWidth(240)
         self._elevenlabs_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
         # Existence only: reading the value would ask for the Keychain password.
-        stored = any(
-            has_secret(KEYRING_SERVICE, account) for account in elevenlabs_key_accounts(config)
-        )
+        accounts = elevenlabs_key_accounts(config)
+        stored = any(has_secret(KEYRING_SERVICE, account, usable_only=True) for account in accounts)
         self._elevenlabs_key_edit.setPlaceholderText(
             "Stored in the system keychain. Leave blank to keep it."
             if stored
@@ -821,7 +821,9 @@ class SettingsDialog(QDialog):
             "Without a key or internet, the system voice reads it.",
         )
         self._delete_elevenlabs_key_btn = QPushButton("Delete saved key…")
-        self._delete_elevenlabs_key_btn.setEnabled(stored)
+        self._delete_elevenlabs_key_btn.setEnabled(
+            stored or any(has_secret(KEYRING_SERVICE, account) for account in accounts)
+        )
         self._delete_elevenlabs_key_btn.clicked.connect(self._delete_elevenlabs_key)
         voice.row("Saved ElevenLabs key", self._delete_elevenlabs_key_btn)
 
@@ -1178,7 +1180,10 @@ class SettingsDialog(QDialog):
         self._llm_model_edit.setPlaceholderText("Model name for this service" if openai else "")
         if not openai:
             return
-        stored = base_url and self._has_openai_key(base_url)
+        stored = base_url and any(
+            has_secret(KEYRING_SERVICE, account, usable_only=True)
+            for account in openai_key_accounts(self._config, base_url)
+        )
         self._delete_openai_key_btn.setEnabled(any(
             has_secret(KEYRING_SERVICE, account)
             for account in (preferred_account(KEYRING_USERNAME), KEYRING_USERNAME)
@@ -1212,19 +1217,27 @@ class SettingsDialog(QDialog):
         ) != QMessageBox.StandardButton.Yes:
             return False
         try:
-            if preferred_account(account) != account:
-                self._config.retired_key_accounts = retire_key_account(account)
+            preferred = preferred_account(account)
+            if preferred != account:
+                self._config.retired_key_accounts[:] = retire_key_accounts(account, preferred)
             remaining = remove_api_secret(KEYRING_SERVICE, account)
         except Exception:
             QMessageBox.warning(self, "Key not deleted", "The system keychain refused the deletion.")
             return False
         if remaining:
+            details = []
+            for name, cleared in remaining.items():
+                status = (
+                    "The key was erased. Only an empty entry remains."
+                    if cleared else "The key may still be stored. spkup could not verify removal."
+                )
+                details.append(f"{name} — {status}")
             QMessageBox.warning(
                 self,
                 "Keychain entry remains",
-                "spkup stopped using the key, but macOS refused to delete a saved entry. "
-                f"In Keychain Access, find the item “{KEYRING_SERVICE}” and delete "
-                f"the entry with account {', '.join(remaining)}.",
+                "spkup stopped using the key. macOS refused to delete these entries. "
+                f"In Keychain Access, find the item “{KEYRING_SERVICE}” and delete the "
+                "following accounts:\n\n" + "\n".join(details),
             )
         return True
 
@@ -1241,10 +1254,11 @@ class SettingsDialog(QDialog):
             self._delete_elevenlabs_key_btn.setEnabled(False)
             self._elevenlabs_voices_loaded = False
 
-    def _save_openai_key(self, base_url: str, typed_key: str) -> bool:
+    def _prepare_openai_key(self, base_url: str, typed_key: str) -> str | None:
+        """Return a key to write, an empty string to keep the key, or None to cancel."""
         if not typed_key:
             if not self._post_processing_toggle.isChecked() or self._has_openai_key(base_url):
-                return True
+                return ""
             previous_url = ""
             for candidate in (
                 self._config.post_processing_key_url, self._config.post_processing_approved_url,
@@ -1262,34 +1276,30 @@ class SettingsDialog(QDialog):
                     self, "API key missing",
                     "Enter the API key for the configured service, or turn post-processing off.",
                 )
-                return False
+                return None
             if QMessageBox.question(
                 self, "Use saved key at this Base URL?",
-                "The service at the new Base URL will receive the saved API key and your "
-                "transcribed text. Use the saved key for this service?",
+                f"<p>Previous Base URL: {html.escape(previous_url or 'Unknown')}<br>"
+                f"New Base URL: <b>{html.escape(base_url)}</b></p>"
+                "Send the saved API key and your transcribed text to the new service?",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No,
             ) != QMessageBox.StandardButton.Yes:
-                return False
+                return None
             if not previous_url:
                 self._config.post_processing_approved_url = base_url
-                return True
+                return ""
             try:
                 typed_key = get_openai_key(self._config, previous_url)
             except Exception:
                 QMessageBox.warning(
                     self, "API key unavailable", "Could not read the saved key. Enter it again."
                 )
-                return False
+                return None
             if not typed_key:
                 QMessageBox.warning(self, "API key missing", "Enter the API key for this service.")
-                return False
-        saved = self._save_key(
-            KEYRING_USERNAME, "OpenAI-compatible API key", pack_openai_key(base_url, typed_key)
-        )
-        if saved:
-            self._config.post_processing_key_url = base_url
-        return saved
+                return None
+        return pack_openai_key(base_url, typed_key)
 
     def _save_key(self, account: str, description: str, value: str) -> bool:
         try:
@@ -1301,8 +1311,15 @@ class SettingsDialog(QDialog):
             QMessageBox.warning(
                 self, "API key available for this session only",
                 f"spkup could not verify the saved {description} in the Keychain. "
-                "This key will be used until you quit spkup.",
+                "This key will be used until you quit spkup. If this keeps happening, "
+                f"delete the “{KEYRING_SERVICE}” item with account {preferred_account(account)} "
+                "in Keychain Access and enter the key again.",
             )
+        else:
+            preferred = preferred_account(account)
+            self._config.retired_key_accounts = [
+                retired for retired in self._config.retired_key_accounts if retired != preferred
+            ]
         return True
 
     def _on_save(self) -> None:
@@ -1332,7 +1349,8 @@ class SettingsDialog(QDialog):
             except ValueError:
                 QMessageBox.warning(self, "Invalid Base URL", "Enter a valid HTTP or HTTPS Base URL.")
                 return
-        if self._is_openai() and not self._save_openai_key(base_url, api_key):
+        prepared_key = self._prepare_openai_key(base_url, api_key) if self._is_openai() else ""
+        if prepared_key is None:
             return
         self._config.vocabulary = [
             term.strip()
@@ -1353,10 +1371,6 @@ class SettingsDialog(QDialog):
         elevenlabs_key = (
             self._elevenlabs_key_edit.text().strip() if is_macos() else ""
         )
-        if elevenlabs_key and not self._save_key(
-            ELEVENLABS_KEYRING_USERNAME, "ElevenLabs API key", elevenlabs_key
-        ):
-            return
         autostart = self._autostart_checkbox.isChecked()
         if autostart_available() and autostart != is_autostart_enabled():
             try:
@@ -1375,6 +1389,16 @@ class SettingsDialog(QDialog):
             if self._config.post_processing_enabled:
                 message += " The LLM still gets every term."
             QMessageBox.information(self, "Vocabulary too long", message)
+        if prepared_key:
+            if not self._save_key(KEYRING_USERNAME, "OpenAI-compatible API key", prepared_key):
+                return
+            self._config.post_processing_key_url = base_url
+            if preferred_account(KEYRING_USERNAME) == KEYRING_USERNAME:
+                self._config.post_processing_approved_url = ""
+        if elevenlabs_key and not self._save_key(
+            ELEVENLABS_KEYRING_USERNAME, "ElevenLabs API key", elevenlabs_key
+        ):
+            return
         save(self._config)
         self.settings_saved.emit(self._config)
         self.accept()

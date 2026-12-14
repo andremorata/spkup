@@ -76,9 +76,10 @@ def load() -> AppConfig:
     values = dataclasses.asdict(default_config())
     values.update(filtered)
     config = AppConfig(**values)
-    if "post_processing_approved_url" not in raw and config.post_processing_provider == "openai":
-        # The old account already served this address. Keep it without reading the key.
-        config.post_processing_approved_url = config.post_processing_base_url
+    if "post_processing_approved_url" not in raw:
+        # Migrate once, even if the old connection was local and approved no URL.
+        if config.post_processing_provider == "openai":
+            config.post_processing_approved_url = config.post_processing_base_url
         try:
             save(config)
         except OSError:
@@ -106,10 +107,11 @@ def save(config: AppConfig) -> None:
             temp_path.unlink()
 
 
-def retire_key_account(account: str) -> list[str]:
+def retire_key_accounts(*accounts: str) -> list[str]:
     """Record an explicit removal even if the Settings dialog is later cancelled."""
     config = load()
-    if account not in config.retired_key_accounts:
-        config.retired_key_accounts.append(account)
+    missing = [account for account in accounts if account not in config.retired_key_accounts]
+    if missing:
+        config.retired_key_accounts.extend(missing)
         save(config)
     return config.retired_key_accounts

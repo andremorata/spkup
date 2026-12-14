@@ -254,3 +254,13 @@ def test_migrates_saved_azure_base_url_without_keychain_access(tmp_path, monkeyp
     path.write_text(json.dumps(saved))
     assert load().post_processing_approved_url == endpoint
     get.assert_not_called()
+
+
+def test_migrating_local_connection_never_approves_a_later_manual_url(tmp_path):
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({"post_processing_provider": "local"}))
+    load()
+    raw = json.loads(path.read_text())
+    raw.update(post_processing_provider="openai", post_processing_base_url="https://other.test/v1")
+    path.write_text(json.dumps(raw))
+    assert load().post_processing_approved_url == ""

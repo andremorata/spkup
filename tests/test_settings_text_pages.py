@@ -1,12 +1,15 @@
 import sys
+from types import SimpleNamespace
 from unittest.mock import DEFAULT, patch
 
 import pytest
 from PyQt6.QtCore import QObject, pyqtSignal
 from PyQt6.QtWidgets import QApplication, QLabel, QMessageBox
 
-from spkup.config import AppConfig, load
-from spkup.post_processing import KEYRING_SERVICE, KEYRING_USERNAME, pack_openai_key
+from spkup.config import AppConfig, load, save
+from spkup.keychain import get_first_secret
+from spkup.post_processing import KEYRING_SERVICE, KEYRING_USERNAME, get_openai_key, pack_openai_key
+from spkup.read_aloud import elevenlabs_key_accounts
 from spkup.settings_dialog import SettingsDialog, parse_replacements
 
 _qapp: QApplication = QApplication.instance() or QApplication(sys.argv[:1])  # type: ignore[assignment]
@@ -133,8 +136,9 @@ def test_changed_azure_url_requires_explicit_confirmation_to_reuse_legacy_key(di
     dialog.settings_saved.connect(saved.append)
     dialog._base_url_edit.setText(updated)
 
-    with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.No):
+    with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.No) as ask:
         dialog._on_save()
+    assert original in ask.call_args.args[2] and updated in ask.call_args.args[2]
     kr.get_password.assert_not_called()
     kr.set_password.assert_not_called()
     assert saved == []
@@ -170,7 +174,81 @@ def test_cosmetic_azure_url_change_keeps_key_without_a_prompt(dialog_factory) ->
     assert dialog.result() == dialog.DialogCode.Accepted
 
 
-def test_delete_key_requires_confirmation_and_retires_legacy_account(dialog_factory) -> None:
+@pytest.mark.parametrize("mac", (False, True))
+def test_replacing_key_only_keeps_legacy_url_when_accounts_are_separate(
+    monkeypatch, dialog_factory, mac
+) -> None:
+    monkeypatch.setattr("spkup.keychain.is_macos", lambda: mac)
+    monkeypatch.setattr("spkup.settings_dialog.is_macos", lambda: mac)
+    original = "https://foundry.example.test/openai/v1"
+    updated = "https://other.example.test/v1"
+    dialog, kr = dialog_factory(AppConfig(
+        post_processing_provider="openai", post_processing_enabled=True,
+        post_processing_base_url=original, post_processing_approved_url=original,
+    ))
+    kr.stored.add(KEYRING_USERNAME)
+    kr.get_password.return_value = "old-key"
+    dialog._base_url_edit.setText(updated)
+    dialog._api_key_edit.setText("new-key")
+    dialog._on_save()
+
+    target = "openai-api-key-v2" if mac else KEYRING_USERNAME
+    kr.set_password.assert_called_once_with(
+        KEYRING_SERVICE, target, pack_openai_key(updated, "new-key")
+    )
+    saved = dialog._config
+    assert get_openai_key(saved, updated) == "new-key"
+    assert get_openai_key(saved, original) == ("old-key" if mac else None)
+    reopened, _ = dialog_factory(saved)
+    reopened._base_url_edit.setText(original)
+    assert ("Stored" in reopened._api_key_edit.placeholderText()) == mac
+
+
+@pytest.mark.parametrize("mac", (False, True))
+def test_failed_autostart_then_cancel_keeps_keys(monkeypatch, dialog_factory, mac) -> None:
+    monkeypatch.setattr("spkup.keychain.is_macos", lambda: mac)
+    monkeypatch.setattr("spkup.settings_dialog.is_macos", lambda: mac)
+    monkeypatch.setattr("spkup.settings_dialog.autostart_available", lambda: True)
+    monkeypatch.setattr("spkup.settings_dialog.is_autostart_enabled", lambda: False)
+    dialog, kr = dialog_factory(AppConfig(post_processing_provider="openai"))
+    dialog._base_url_edit.setText("https://other.example.test/v1")
+    dialog._api_key_edit.setText("new-key")
+    if mac:
+        dialog._elevenlabs_key_edit.setText("new-voice-key")
+    dialog._autostart_checkbox.setChecked(True)
+    with (
+        patch("spkup.settings_dialog.enable_autostart", side_effect=OSError("denied")),
+        patch.object(QMessageBox, "warning") as warn,
+    ):
+        dialog._on_save()
+    assert warn.call_args.args[1] == "Start on login not changed"
+    dialog.reject()
+    kr.set_password.assert_not_called()
+
+
+def test_unreadable_keys_can_be_deleted_without_claiming_they_are_usable(read_aloud_dialog) -> None:
+    endpoint = "https://foundry.example.test/openai/v1"
+    config = AppConfig(
+        post_processing_provider="openai", post_processing_base_url=endpoint,
+        post_processing_approved_url=endpoint,
+    )
+    _, kr, _, _ = read_aloud_dialog(config)
+    kr.stored.update({KEYRING_USERNAME, "elevenlabs-api-key"})
+    kr.get_password.side_effect = RuntimeError("denied")
+    with pytest.raises(RuntimeError):
+        get_openai_key(config, endpoint)
+    with pytest.raises(RuntimeError):
+        get_first_secret(KEYRING_SERVICE, elevenlabs_key_accounts(config))
+    kr.get_password.reset_mock()
+    dialog, _, _, _ = read_aloud_dialog(config)
+    assert "Stored" not in dialog._api_key_edit.placeholderText()
+    assert "Stored" not in dialog._elevenlabs_key_edit.placeholderText()
+    assert dialog._delete_openai_key_btn.isEnabled()
+    assert dialog._delete_elevenlabs_key_btn.isEnabled()
+    kr.get_password.assert_not_called()
+
+
+def test_delete_key_requires_confirmation_and_retires_both_accounts(dialog_factory) -> None:
     endpoint = "https://foundry.example.test/openai/v1"
     dialog, kr = dialog_factory(AppConfig(
         post_processing_provider="openai", post_processing_enabled=True,
@@ -189,7 +267,7 @@ def test_delete_key_requires_confirmation_and_retires_legacy_account(dialog_fact
         (KEYRING_SERVICE, "openai-api-key-v2"), (KEYRING_SERVICE, KEYRING_USERNAME),
     ]
     assert not dialog._delete_openai_key_btn.isEnabled()
-    assert load().retired_key_accounts == [KEYRING_USERNAME]
+    assert load().retired_key_accounts == [KEYRING_USERNAME, "openai-api-key-v2"]
 
 
 def test_mac_key_delete_warns_about_remaining_legacy_item(dialog_factory) -> None:
@@ -206,7 +284,9 @@ def test_mac_key_delete_warns_about_remaining_legacy_item(dialog_factory) -> Non
     title, message = warn.call_args.args[1:]
     assert title == "Keychain entry remains"
     assert "Keychain Access" in message and "openai-api-key" in message and "spkup" in message
-    assert load().retired_key_accounts == [KEYRING_USERNAME]
+    assert "The key was erased" in message
+    kr.set_password.assert_called_once_with(KEYRING_SERVICE, KEYRING_USERNAME, "spkup:removed")
+    assert load().retired_key_accounts == [KEYRING_USERNAME, "openai-api-key-v2"]
 
 
 @pytest.mark.parametrize(
@@ -215,6 +295,8 @@ def test_mac_key_delete_warns_about_remaining_legacy_item(dialog_factory) -> Non
         ("http://localhost:11434/v1", False, False),
         ("http://127.0.0.42:11434/v1", False, False),
         ("http://[::1]:11434/v1", False, False),
+        ("http://0.0.0.0:11434/v1", False, False),
+        ("http://[::]:11434/v1", False, False),
         ("https://server.example.test/v1", True, False),
         ("http://localhost.example.test/v1", True, True),
     ],
@@ -603,10 +685,74 @@ def test_delete_elevenlabs_key_clears_saved_key(read_aloud_dialog) -> None:
     assert not dialog._delete_elevenlabs_key_btn.isEnabled()
 
 
-def test_unverified_elevenlabs_key_is_kept_for_the_session(read_aloud_dialog) -> None:
-    from spkup.keychain import get_secret
+@pytest.mark.parametrize("account", ("openai-api-key", "elevenlabs-api-key"))
+def test_mac_refused_deletion_is_persistent_until_verified_reentry(
+    monkeypatch, read_aloud_dialog, account
+) -> None:
+    base_url = "https://foundry.example.test/openai/v1"
+    preferred = f"{account}-v2"
+    config = AppConfig(
+        post_processing_provider="openai",
+        post_processing_base_url=base_url,
+        post_processing_approved_url=base_url,
+        post_processing_key_url=base_url,
+    )
+    save(config)
+    dialog, kr, _, _ = read_aloud_dialog(config)
+    kr.stored.update({account, preferred})
+    kr.get_password.return_value = "readable-but-undeletable"
+    kr.delete_password.side_effect = RuntimeError("different Keychain owner")
+    delete = dialog._delete_openai_key if account == KEYRING_USERNAME else dialog._delete_elevenlabs_key
 
-    dialog, kr, saved, _ = read_aloud_dialog()
+    with (
+        patch.object(kr, "set_password") as ignored_update,
+        patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes),
+        patch.object(QMessageBox, "warning") as warn,
+    ):
+        delete()
+    assert preferred in warn.call_args.args[2] and "may still be stored" in warn.call_args.args[2]
+    assert [call.args for call in ignored_update.call_args_list] == [
+        (KEYRING_SERVICE, name, "spkup:removed") for name in (preferred, account)
+    ]
+    assert kr.get_password.call_count == 2
+    kr.get_password.reset_mock()
+    dialog.reject()
+    app = SimpleNamespace(_config=config, _recorder=SimpleNamespace(set_device=lambda _: None))
+    with patch("spkup.app.resolve_device", return_value=None):
+        from spkup.app import App
+        App._on_mic_selected(app, {"name": "mic", "hostapi": "test"})
+
+    # Reload both persisted settings and the empty secret cache of a new process.
+    monkeypatch.setattr("spkup.keychain._cache", {})
+    restarted = load()
+    assert restarted.retired_key_accounts == [account, preferred]
+    if account == KEYRING_USERNAME:
+        assert get_openai_key(restarted, base_url) is None
+    else:
+        assert get_first_secret(KEYRING_SERVICE, elevenlabs_key_accounts(restarted)) is None
+    kr.get_password.assert_not_called()
+
+    dialog, kr, _, _ = read_aloud_dialog(restarted)
+    edit = dialog._api_key_edit if account == KEYRING_USERNAME else dialog._elevenlabs_key_edit
+    edit.setText("replacement")
+    monkeypatch.setattr("spkup.settings_dialog.save", save)
+    dialog._on_save()
+
+    monkeypatch.setattr("spkup.keychain._cache", {})
+    restarted = load()
+    assert restarted.retired_key_accounts == [account]
+    if account == KEYRING_USERNAME:
+        assert get_openai_key(restarted, base_url) == "replacement"
+    else:
+        assert get_first_secret(KEYRING_SERVICE, elevenlabs_key_accounts(restarted)) == "replacement"
+
+
+def test_unverified_elevenlabs_reentry_does_not_unretire_the_stored_key(
+    monkeypatch, read_aloud_dialog
+) -> None:
+    retired = ["elevenlabs-api-key", "elevenlabs-api-key-v2"]
+    dialog, kr, saved, _ = read_aloud_dialog(AppConfig(retired_key_accounts=retired))
+    monkeypatch.setattr("spkup.settings_dialog.save", save)
     kr.get_password.side_effect = RuntimeError("new key cannot be read")
     dialog._elevenlabs_key_edit.setText("session-key")
 
@@ -614,7 +760,12 @@ def test_unverified_elevenlabs_key_is_kept_for_the_session(read_aloud_dialog) ->
         dialog._on_save()
 
     assert saved and "this session only" in warn.call_args.args[1]
-    assert get_secret(KEYRING_SERVICE, "elevenlabs-api-key-v2") == "session-key"
+    message = warn.call_args.args[2]
+    assert "Keychain Access" in message and "spkup" in message and "elevenlabs-api-key-v2" in message
+    assert get_first_secret(KEYRING_SERVICE, elevenlabs_key_accounts(saved[0])) == "session-key"
+    monkeypatch.setattr("spkup.keychain._cache", {})
+    assert load().retired_key_accounts == retired
+    assert get_first_secret(KEYRING_SERVICE, elevenlabs_key_accounts(load())) is None
 
 
 def test_about_and_read_aloud_open_the_public_policy_links(read_aloud_dialog) -> None:

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import socket
 import threading
+import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest.mock import patch
 
@@ -155,6 +156,22 @@ def test_local_success_sends_openai_compatible_request_without_auth(server_facto
     assert "Tempobase" in body["messages"][0]["content"]
     assert "Keep it short." in body["messages"][0]["content"]
     assert "temple base works" in body["messages"][1]["content"]
+
+
+def test_only_on_device_requests_bypass_the_proxy(server_factory, monkeypatch) -> None:
+    local = server_factory(body=_reply("local"))
+    proxy = server_factory(body=_reply("remote"))
+    monkeypatch.setattr("urllib.request.proxy_bypass", lambda _: False)
+    monkeypatch.setattr(
+        "spkup.post_processing._opener",
+        urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy.base_url})),
+    )
+    config = _config(local.base_url)
+    warm_up(config)
+    assert post_process("private", config) == "local"
+    assert len(local.requests) == 2 and not proxy.requests
+    assert post_process("remote", _config("http://remote.example.invalid/v1")) == "remote"
+    assert len(proxy.requests) == 1
 
 
 def test_openai_provider_sends_legacy_bearer_key_to_approved_url(server_factory) -> None:
@@ -312,7 +329,8 @@ def test_replaced_credential_is_ineligible_for_previous_worker_config(
     assert server.requests == []
 
 
-def test_mac_reads_approved_legacy_key_when_v2_read_is_denied(monkeypatch, server_factory) -> None:
+@pytest.mark.parametrize("v2", [RuntimeError("access denied"), pack_openai_key("https://other.test", "other")])
+def test_mac_reads_approved_legacy_key_when_v2_is_ineligible(monkeypatch, server_factory, v2) -> None:
     monkeypatch.setattr("spkup.keychain.is_macos", lambda: True)
     server = server_factory(body=_reply("ok"))
     config = _config(
@@ -321,7 +339,7 @@ def test_mac_reads_approved_legacy_key_when_v2_read_is_denied(monkeypatch, serve
     )
     reasons = []
     with patch("spkup.keychain.keyring") as kr:
-        kr.get_password.side_effect = [RuntimeError("access denied"), "legacy"]
+        kr.get_password.side_effect = [v2, "legacy"]
         assert post_process("raw", config, reasons.append) == "ok"
     assert [call.args[1] for call in kr.get_password.call_args_list] == [
         "openai-api-key-v2", KEYRING_USERNAME,
