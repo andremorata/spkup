@@ -286,6 +286,7 @@ class App(QObject):
             dlg.exec()
         finally:
             self._settings_dialog = None
+            dlg.dispose()
 
     def _on_settings_saved(self, new_config: AppConfig) -> None:
         old = self._config

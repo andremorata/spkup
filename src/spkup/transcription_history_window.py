@@ -67,7 +67,7 @@ class TranscriptionHistoryWindow(QDialog):
         self._list_widget = QListWidget()
         self._list_widget.setAlternatingRowColors(True)
         self._list_widget.currentRowChanged.connect(self._on_selection_changed)
-        self._list_widget.itemDoubleClicked.connect(lambda _item: self._copy_selected())
+        self._list_widget.itemDoubleClicked.connect(self._copy_selected)
         content_layout.addWidget(self._list_widget, 1)
 
         self._preview = QPlainTextEdit()

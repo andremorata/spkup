@@ -1,11 +1,14 @@
+import gc
 import sys
+import weakref
 from types import SimpleNamespace
-from unittest.mock import DEFAULT, patch
+from unittest.mock import DEFAULT, Mock, patch
 
 import pytest
-from PySide6.QtCore import QObject, Signal
-from PySide6.QtWidgets import QApplication, QLabel, QMessageBox
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, Signal
+from PySide6.QtWidgets import QApplication, QLabel, QMessageBox, QProgressDialog
 
+from spkup.app import App
 from spkup.config import AppConfig, load, save
 from spkup.keychain import get_first_secret
 from spkup.post_processing import KEYRING_SERVICE, KEYRING_USERNAME, get_openai_key, pack_openai_key
@@ -30,6 +33,65 @@ def dialog_factory(monkeypatch):
         kr.set_password.side_effect = lambda _, account, value: written.update({account: value})
         kr.get_password.side_effect = lambda _, account: written.get(account, DEFAULT)
         yield lambda config: (SettingsDialog(config), kr)
+
+
+@pytest.mark.parametrize("mac", [True, False])
+@pytest.mark.parametrize("save_changes", [False, True], ids=["cancel", "save"])
+def test_settings_close_clears_keys_and_releases_widgets(
+    monkeypatch, dialog_factory, mac, save_changes
+) -> None:
+    monkeypatch.setattr("spkup.settings_dialog.is_macos", lambda: mac)
+    monkeypatch.setattr("spkup.settings_dialog.uses_mlx_engine", lambda: mac)
+    monkeypatch.setattr("spkup.settings_dialog.autostart_available", lambda: False)
+    app = App.__new__(App)
+    QObject.__init__(app)
+    app._config = AppConfig(post_processing_provider="openai")
+    app._update_status = (None, "Not checked yet")
+    saved = []
+    app._on_settings_saved = saved.append
+    refs = []
+    remaining = []
+    preview = Mock()
+    voices = Mock()
+
+    def close_dialog(dialog):
+        refs.extend(weakref.ref(w) for w in (dialog, dialog._device_combo, dialog._compute_combo))
+        fields = [dialog._api_key_edit]
+        if mac:
+            fields.append(dialog._elevenlabs_key_edit)
+            dialog._test_worker = preview
+            dialog._voice_list_worker = voices
+        for field in fields:
+            field.setText("test-key")
+        if save_changes:
+            dialog._on_save()
+        else:
+            dialog.reject()
+        remaining.extend(bool(field.text()) for field in fields)
+
+    monkeypatch.setattr(SettingsDialog, "exec", close_dialog)
+    app._exec_settings_dialog(first_run=False)
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    gc.collect()
+    assert len(saved) == int(save_changes)
+    assert not any(remaining)
+    assert all(ref() is None for ref in refs)
+    if mac:
+        preview.stop.assert_called_once_with()
+        preview.wait.assert_called_once_with()
+        voices.wait.assert_called_once_with()
+
+
+def test_download_releases_progress_dialog_after_join(monkeypatch, dialog_factory):
+    dialog, _ = dialog_factory(AppConfig())
+    worker = Mock()
+    monkeypatch.setattr("spkup.settings_dialog._ModelDownloadWorker", lambda size: worker)
+    monkeypatch.setattr(QProgressDialog, "exec", lambda progress: progress.reject())
+    dialog._on_download()
+    worker.wait.assert_called_once_with()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert not dialog.findChildren(QProgressDialog)
+    dialog.dispose()
 
 
 def test_parse_replacements_ignores_blank_and_malformed_lines() -> None:

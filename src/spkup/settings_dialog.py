@@ -609,7 +609,7 @@ class SettingsDialog(QDialog):
             "Larger models are more accurate and slower. ✓ means downloaded.",
         )
 
-        self._device_combo = QComboBox()
+        self._device_combo = QComboBox(self)
         self._device_combo.setFixedWidth(120)
         self._device_combo.addItems(["cuda", "cpu"])
         if not _detect_cuda():
@@ -626,7 +626,7 @@ class SettingsDialog(QDialog):
             lambda v: setattr(self._config, "device", v)
         )
 
-        self._compute_combo = QComboBox()
+        self._compute_combo = QComboBox(self)
         self._compute_combo.setFixedWidth(120)
         self._compute_combo.addItems(["float16", "int8", "float32"])
         self._compute_combo.setCurrentText(config.compute_type)
@@ -635,7 +635,10 @@ class SettingsDialog(QDialog):
         )
 
         # MLX always runs on the Apple GPU; device and compute type do not apply.
-        if not uses_mlx_engine():
+        if uses_mlx_engine():
+            self._device_combo.hide()
+            self._compute_combo.hide()
+        else:
             model.row("Device", self._device_combo, "CUDA needs an NVIDIA GPU.")
             model.row("Compute type", self._compute_combo, "int8 uses the least memory.")
 
@@ -939,14 +942,20 @@ class SettingsDialog(QDialog):
     # ---------- Slots --------------------------------------------------------
 
     def done(self, a0: int) -> None:
-        # A QThread destroyed while running aborts the process, and the dialog goes away on close.
+        # setText also resets the line edit's undo history.
+        self._api_key_edit.setText("")
+        if hasattr(self, "_elevenlabs_key_edit"):
+            self._elevenlabs_key_edit.setText("")
+        super().done(a0)
+
+    def dispose(self) -> None:
+        """Join the dialog's workers even if the modal loop exited without done()."""
         if self._test_worker is not None:
             self._test_worker.stop()
-            self._test_worker.wait(2000)
-        # NOTE: waits out a voice list request in flight (at most its 10 s timeout).
+            self._test_worker.wait()
         if self._voice_list_worker is not None:
             self._voice_list_worker.wait()
-        super().done(a0)
+        self.deleteLater()
 
     def _elevenlabs_key(self) -> str | None:
         """Typed key, else the stored one. Reads the Keychain, so call it only on a user action."""
@@ -973,10 +982,11 @@ class SettingsDialog(QDialog):
         self._voice_status.setText("Loading ElevenLabs voices…")
         self._voice_list_worker = VoiceListWorker(api_key)
         self._voice_list_worker.loaded.connect(self._on_elevenlabs_voices_loaded)
-        self._voice_list_worker.failed.connect(
-            lambda msg: self._voice_status.setText(f"Could not load ElevenLabs voices: {msg}")
-        )
+        self._voice_list_worker.failed.connect(self._on_voice_list_failed)
         self._voice_list_worker.start()
+
+    def _on_voice_list_failed(self, msg: str) -> None:
+        self._voice_status.setText(f"Could not load ElevenLabs voices: {msg}")
 
     def _on_elevenlabs_voices_loaded(self, voices: list) -> None:
         combo = self._elevenlabs_voice_combo
@@ -1027,9 +1037,12 @@ class SettingsDialog(QDialog):
             TEST_PHRASE, api_key, time.monotonic(), dataclasses.replace(self._config)
         )
         self._test_worker.notice.connect(self._voice_status.setText)
-        self._test_worker.finished.connect(lambda: self._test_voice_btn.setText("Test voice"))
+        self._test_worker.finished.connect(self._on_voice_test_finished)
         self._test_voice_btn.setText("Stop")
         self._test_worker.start()
+
+    def _on_voice_test_finished(self) -> None:
+        self._test_voice_btn.setText("Test voice")
 
     def _on_check_updates(self) -> None:
         self._update_status_label.setText("Checking…")
@@ -1084,7 +1097,15 @@ class SettingsDialog(QDialog):
         self._download_worker.error.connect(self._on_download_error)
         self._progress_dlg.canceled.connect(self._download_worker.terminate)
         self._download_worker.start()
-        self._progress_dlg.exec()
+        try:
+            self._progress_dlg.exec()
+        finally:
+            # Cancel requests termination asynchronously. Join before another
+            # download can replace this worker or Settings can be destroyed.
+            self._download_worker.wait()
+            self._download_worker = None
+            self._progress_dlg.deleteLater()
+            self._progress_dlg = None
 
     def _on_download_done(self) -> None:
         if self._progress_dlg is not None:

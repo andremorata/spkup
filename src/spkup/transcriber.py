@@ -465,7 +465,6 @@ class Transcriber(QObject):
         detached_workers = tuple(self._detached_workers)
         self._detached_workers.clear()
         for detached_worker in detached_workers:
-            self._disconnect_worker_signals(detached_worker)
             self._disconnect_worker_cleanup(detached_worker)
             self._stop_worker(detached_worker)
 
@@ -529,11 +528,8 @@ class Transcriber(QObject):
         if cleanup_slot is None:
             return
 
-        for signal in (worker.result_ready, worker.error):
-            try:
-                signal.disconnect(cleanup_slot)
-            except (TypeError, RuntimeError):
-                pass
+        worker.finished.disconnect(cleanup_slot)
+        worker._cleanup_slot = None
 
     def _detach_worker(self, worker: _TranscriptionWorker) -> None:
         worker.requestInterruption()
@@ -545,8 +541,7 @@ class Transcriber(QObject):
                 lambda *_args, worker=worker: self._cleanup_detached_worker(worker)
             )
             worker._cleanup_slot = cleanup_slot
-            worker.result_ready.connect(cleanup_slot)
-            worker.error.connect(cleanup_slot)
+            worker.finished.connect(cleanup_slot)
 
         self._detached_workers.add(worker)
 

@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import numpy as np
+import pytest
 from PySide6.QtWidgets import QApplication
 
 from spkup.config import AppConfig
@@ -193,6 +195,43 @@ def test_cancel_active_returns_false_without_running_worker() -> None:
     t = Transcriber(AppConfig())
 
     assert t.cancel_active() is False
+
+
+@pytest.mark.filterwarnings("error::RuntimeWarning")
+def test_replacement_finishes_before_cancelled_worker_cleanup(monkeypatch) -> None:
+    started = threading.Event()
+    release = threading.Event()
+    errors = []
+    monkeypatch.setattr(sys, "excepthook", lambda _type, exc, _tb: errors.append(exc))
+
+    def fake_transcription(worker):
+        if not started.is_set():
+            started.set()
+            release.wait(5)
+            return "discarded"
+        return "replacement"
+
+    monkeypatch.setattr(_TranscriptionWorker, "_run_transcription", fake_transcription)
+    t = Transcriber(AppConfig())
+    emitted = []
+    t.transcription_finished.connect(emitted.append)
+    audio = np.zeros(100, dtype=np.float32)
+    t.transcribe(audio)
+    first = t._worker
+    try:
+        assert started.wait(5)
+        assert t.cancel_active()
+        t.transcribe(audio)
+        assert t._worker.wait(5000)
+    finally:
+        release.set()
+        assert first.wait(5000)
+
+    # Deliver the replacement result before the queued cleanup for the old job.
+    _qapp.processEvents()
+    assert not errors
+    assert emitted == ["replacement"]
+    assert not t._detached_workers
 
 
 def test_cancel_active_discards_late_success() -> None:
