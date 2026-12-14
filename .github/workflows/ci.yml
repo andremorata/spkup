@@ -126,24 +126,14 @@ jobs:
         run: |
           version="$(python -c "namespace = {}; exec(compile(open('src/spkup/__init__.py', encoding='utf-8').read(), 'src/spkup/__init__.py', 'exec'), namespace); print(namespace['__version__'])")"
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "bundle_dir=spkup-$version-macos-arm64" >> "$GITHUB_OUTPUT"
           echo "archive_name=spkup-$version-macos-arm64.zip" >> "$GITHUB_OUTPUT"
 
       - name: Build macOS ARM64 frozen bundle
-        run: python -m PyInstaller --clean spkup-macos.spec
-
-      - name: Validate macOS ARM64 executable
-        run: file "dist/spkup.app/Contents/MacOS/spkup" | grep -q "arm64"
+        run: scripts/freeze-macos.sh
 
       - name: Create versioned ZIP artifact
         run: |
-          cd dist
-          rm -rf "${{ steps.package_meta.outputs.bundle_dir }}"
-          mkdir "${{ steps.package_meta.outputs.bundle_dir }}"
-          cp -R spkup.app "${{ steps.package_meta.outputs.bundle_dir }}/"
-          ditto -c -k --keepParent \
-            "${{ steps.package_meta.outputs.bundle_dir }}" \
-            "${{ steps.package_meta.outputs.archive_name }}"
+          scripts/package-macos.sh "${{ steps.package_meta.outputs.version }}"
 
       - name: Upload macOS frozen build artifact
         if: success()

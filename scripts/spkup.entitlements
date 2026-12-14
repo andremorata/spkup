@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<!-- Exceptions to the hardened runtime, which notarization requires. Used only with Developer ID. -->
+<dict>
+	<!-- Record the dictation. Without it macOS gives the app silence and never asks the user. -->
+	<key>com.apple.security.device.audio-input</key>
+	<true/>
+	<!-- Pause and resume Apple Music and Spotify through AppleScript (playback_mute.py). -->
+	<key>com.apple.security.automation.apple-events</key>
+	<true/>
+</dict>
+</plist>

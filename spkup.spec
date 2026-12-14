@@ -15,7 +15,9 @@ from PyInstaller.utils.hooks import collect_all
 
 project_root = Path(SPECPATH).resolve()
 src_root = project_root / "src"
-sys.path.insert(0, str(src_root))
+sys.path[:0] = [str(src_root), str(project_root / "scripts")]
+
+from third_party_licenses import license_entries
 
 
 def collect_nvidia_wheel_binaries() -> list[tuple[str, str]]:
@@ -82,6 +84,7 @@ a = Analysis(
     noarchive=False,
     optimize=0,
 )
+a.datas += license_entries(a.pure, a.binaries, a.datas)
 pyz = PYZ(a.pure)
 
 exe = EXE(

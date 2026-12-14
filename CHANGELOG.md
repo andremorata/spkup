@@ -7,10 +7,14 @@ and the source `__version__`.
 ## [Unreleased]
 
 ### Added
+- macOS: spkup now runs on macOS 14.4 or later. The app says so to Finder, and the build fails if a bundled library needs a newer version. Newer Macs keep the faster MLX build.
+- macOS: the updater accepts the Apple Developer ID builds that come next. If it meets a signature it does not know, it explains why and offers the download page instead of failing.
+- Both ZIPs include the license texts of the bundled third-party components.
 - Settings lets you delete saved API keys, retry unconfirmed removals and open the privacy policy and terms of use.
 - Read Aloud on macOS can use only the system voice while keeping the ElevenLabs key.
 
 ### Changed
+- macOS: the app no longer carries `numba` and `llvmlite`, about 120 MB that it never used.
 - AI Cleanup asks before reusing a key at another Base URL and warns when Local sends text off the device or over unencrypted HTTP to another machine.
 - Windows stores the Base URL with the key in Credential Manager. If you return to 0.7.1 after saving or reusing a key in this version, enter it again.
 - macOS uses the Keychain without password prompts. If a saved key is inaccessible after an update, enter it again in Settings.
