@@ -15,6 +15,10 @@ spkup uses Qt, PySide6 Essentials and Shiboken6 from The Qt Company Ltd. and
 contributors under the GNU Lesser General Public License version 3. See `LGPL-3.0.txt`
 and `GPL-3.0.txt` (incorporated into the LGPL). The libraries are unmodified and
 dynamically linked. See also [third-party code in Qt](https://doc.qt.io/qt-6/licenses-used-in-qt.html).
+`Qt-notices.txt` contains the attribution and license texts for third-party code in
+these builds, including double-conversion in Qt Core. It identifies the applicable
+Qt versions and the source paths for the texts. The FreeType portions use the
+FreeType License and the D-Bus headers use the Academic Free License 2.1.
 
 These archives include the corresponding source and build scripts at no charge.
 
@@ -35,8 +39,28 @@ You may modify and replace these libraries and reverse engineer spkup to debug y
 Use a copy of the extracted app and keep the same names and compatible interfaces.
 On Windows replace the shared libraries in `_internal/PySide6` and `_internal/shiboken6`.
 On macOS replace them under `spkup.app/Contents/Frameworks`, preserving symlinks.
-Changing signed code invalidates its signature. For a local copy you can re-sign with
-`codesign --force --deep --sign - spkup.app`. macOS may ask for permissions again.
+Changing signed code invalidates its signature. For a local copy, run the following
+in Bash from the directory containing the copy. Sign each Mach-O file first, including
+the second MLX build in Resources, which recursive signing can skip. Then sign the
+frameworks and the outer app. This ad hoc signature uses no developer certificate
+and does not preserve the publisher's notarization. macOS may ask for permissions again.
+
+```bash
+(
+  set -euo pipefail
+  app=spkup.app
+  find "$app/Contents" -depth -type f -print0 |
+    while IFS= read -r -d '' binary; do
+      if file -b "$binary" | grep -q 'Mach-O'; then
+        codesign --force --sign - "$binary"
+      fi
+    done
+  find "$app/Contents" -depth -type d -name '*.framework' -exec codesign --force --sign - {} +
+  codesign --force --sign - "$app"
+  codesign --verify --deep --strict "$app"
+)
+```
+
 You can also run spkup from source with your own build of Qt for Python.
 
 ## Other components

@@ -82,13 +82,20 @@ Both ZIPs carry the license texts of the bundled components in `third-party-lice
 
 Keep PySide6-Essentials pinned to the version in [the source notices](../third_party_licenses/README.md).
 When updating it, check the source archives and keep them available for recipients of each release.
+Refresh `third_party_licenses/Qt-notices.txt` from the `qt_attribution.json` entries and
+license files in both versions of Qt Base and Shiboken. Include Core, Gui, Widgets,
+the native platform and style plugins and macOS D-Bus. Check optional code against the
+packaged modules, including code built into the libraries such as double-conversion.
 The QtGui hook keeps the native platform plugin. PNG support is built in. The sounddevice hook
 keeps only the target's default PortAudio library, so the Windows package ignores `SD_ENABLE_ASIO`.
 The audio runtime hook satisfies faster-whisper's import of `av` without bundling a file decoder.
 
 CI, nightly and release run `python -m spkup.packaging_validation path/to/archive.zip` before upload.
-Review licensing and notices before admitting a new library or plugin. This check uses package
-metadata and filenames and cannot identify every piece of code statically linked into a library.
+Use the same Python environment as the build. The validator compares the full Qt notice
+against the checkout, requires all four binding files and checks native extensions against
+the interpreter and the installed file lists of reviewed packages, including both MLX builds.
+Review licensing and notices before admitting a new library or plugin. The check cannot
+identify every piece of code statically linked into a library.
 
 The bundled OpenSSL looks for CA certificates under the build machine's Python install (`/Library/Frameworks/Python.framework/.../etc/openssl` on the CI runner, `/opt/homebrew/etc/openssl@3` on a Homebrew build). Users' Macs usually have neither, so the frozen macOS app sets `SSL_CERT_FILE` to the bundled `certifi` CA file at startup (`__main__._use_bundled_ca_certificates`). A local Homebrew build can hide this problem, so test HTTPS (the update check) with the CI ZIP.
 

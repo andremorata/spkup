@@ -144,6 +144,7 @@ def test_licenses_cover_bundled_packages_and_the_static_texts(monkeypatch, tmp_p
     assert "third-party-licenses/README.md" in names
     assert "third-party-licenses/LGPL-3.0.txt" in names
     assert "third-party-licenses/GPL-3.0.txt" in names
+    assert "third-party-licenses/Qt-notices.txt" in names
     assert not any(name.endswith(("FFmpeg.txt", "x264.txt", "x265.txt")) for name in names)
     assert not any("not-bundled" in name for name in names)
 
@@ -162,9 +163,23 @@ def test_disallow_gpl_dependency_even_with_license_text(monkeypatch, tmp_path, l
         third_party_licenses.license_entries([("example", str(tmp_path / "example.py"), "PYMODULE")])
 
 
+@pytest.mark.parametrize("declaration", [
+    "License under the terms of\nGNU General Public License v3",
+    "GNU Affero General\n Public License",
+    "BSD\nGPL-3.0-only",
+])
+def test_reject_multiline_gpl_declarations(declaration):
+    with pytest.raises(SystemExit, match="GPL license"):
+        third_party_licenses._check_license("example", {"License": declaration})
+
+
 def test_qt_notices_match_the_installed_lgpl_build():
     from importlib.metadata import metadata
 
+    credits = (third_party_licenses.STATIC_DIR / "Qt-notices.txt").read_text(encoding="utf-8")
+    for text in ("3.3.1 (doubleconversion)", "3.4.0 (doubleconversion)", "the V8 project authors",
+                 "Redistributions in binary form", "THIS SOFTWARE IS PROVIDED"):
+        assert text in credits
     for name in ("pyside6-essentials", "shiboken6"):
         third_party_licenses._check_license(name, metadata(name))
     with pytest.raises(SystemExit, match="Missing source link"):

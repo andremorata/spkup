@@ -35,9 +35,9 @@ def _has_static_text(package: str) -> bool:
 def _check_license(package: str, metadata) -> None:
     # Qt for Python offers LGPL as an alternative. PyInstaller's bootloader has
     # an explicit distribution exception. SciPy's long notice includes GCC's
-    # runtime exception, so check the declared license, not embedded full texts.
+    # runtime exception in a separate component notice.
     expression = metadata.get("License-Expression", "")
-    declared = metadata.get("License", "").partition("\n")[0]
+    declared = metadata.get("License", "")
     classifiers = metadata.get_all("Classifier", []) if hasattr(metadata, "get_all") else []
     if package in _QT_PACKAGES:
         # 6.9 uses License, 6.12 uses License-Expression.
@@ -51,9 +51,13 @@ def _check_license(package: str, metadata) -> None:
         return
     if package == "pyinstaller" and "special exception" in declared:
         return
-    if package == "av" or package.startswith("pyqt") or _GPL.search(
-        " ".join([expression, declared, *classifiers])
-    ):
+    if package == "scipy":
+        before, marker, gcc = declared.partition("Name: GCC runtime library")
+        section, _, after = gcc.partition("Name:")
+        if marker and "License: GPL-3.0-or-later WITH GCC-exception-3.1" in section:
+            declared = before + after
+    terms = " ".join([expression, declared, *classifiers])
+    if package == "av" or package.startswith("pyqt") or _GPL.search(" ".join(terms.split())):
         raise SystemExit(f"Disallowed package or GPL license: {package}")
 
 
