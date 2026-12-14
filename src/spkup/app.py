@@ -1,5 +1,6 @@
 import dataclasses
 import logging
+import os
 import sys
 import threading
 import time
@@ -38,6 +39,7 @@ from spkup.platform_support import is_macos, supports_playback_mute
 from spkup.playback_mute import PlaybackMuteController
 from spkup.read_aloud import ReadAloud
 from spkup.recorder import AudioRecorder
+from spkup.settings_workers import settings_workers
 from spkup.sound_cues import play_cue
 from spkup.transcription_history import TranscriptionHistory
 from spkup.transcription_history_window import TranscriptionHistoryWindow
@@ -1129,4 +1131,10 @@ class App(QObject):
             read_aloud.shutdown()
 
     def run(self) -> int:
-        return self._app.exec()
+        code = self._app.exec()
+        if not settings_workers().drained_on_exit():
+            # aboutToQuit cleanup has run. Destroying a running QThread during
+            # interpreter teardown would abort, even for a blocked HTTP read.
+            _log.warning("Exiting with unfinished Settings workers")
+            os._exit(code)
+        return code

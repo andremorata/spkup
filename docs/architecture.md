@@ -73,6 +73,7 @@ flowchart TD
 | `clipboard.py` | `copy_to_clipboard`, `paste_clipboard` | `QApplication.clipboard().setText()` — Unicode-safe; `paste_clipboard` posts Cmd+V through pynput's `Controller` |
 | `app.py` | `App` | `QApplication` + `QSystemTrayIcon`; instantiates all components; wires all signals; owns tray click recording toggle, trigger suppression, and the single `_cancel_active_transcription` entry point that discards an in-progress transcription (used today by the hotkey/tray start-trigger routing during the transcribing state, and reserved for a future overlay cancel button) |
 | `settings_dialog.py` | `SettingsDialog` | Sidebar with pages of grouped rows: General (hotkey, microphone, playback mute, overlay position, start on login, updates), Transcription (model, device, compute type, idle unload), Vocabulary (vocabulary, replacements), AI Cleanup (LLM post-processing, OpenAI key written to `keyring`), on macOS Read Aloud (shortcut, ElevenLabs key written to `keyring`, ElevenLabs voice, system voice and speed, each list loaded only when its picker opens, and a Test voice button that runs a `_SpeechWorker`), and About (versions, release notes link, Check now / Update, which it asks `App` for through signals); reinitializes components on save |
+| `settings_workers.py` | `SettingsWorkers` | Keeps pending Settings workers alive across dialog openings. Blocks a second model download until the first worker finishes. |
 | `transcription_history.py` | `TranscriptionHistory` | Session-scoped in-memory store of the last 5 completed transcriptions |
 | `transcription_history.py` | `TranscriptionHistoryEntry` | Immutable history item with stable session-local id and text |
 | `transcription_history_window.py` | `TranscriptionHistoryWindow` | Non-modal recent-history window; previews entries and emits copy/delete requests |
@@ -210,6 +211,17 @@ Startup update check
 
 **Rule:** No `QWidget` or `QApplication` method is ever called from a non-Qt thread.
 
+Settings disconnects UI callbacks on close and hands running voice and model download
+workers to a process-wide owner. Its queued `QThread.finished` slot releases them on
+the Qt thread. Voice preview sets its stop flag immediately. Closing the buffered
+HTTP response and calling `terminate()` on a cancelled model download can each
+block, so these calls run on daemon threads. The voice list ignores interrupted results.
+
+After `aboutToQuit` cleanup and the return of `QApplication.exec()`, pending Settings
+workers share a 500 ms shutdown deadline. If one is still running, the app logs a
+warning and calls `os._exit` with Qt's exit code. This fallback skips Python finalizers
+to avoid destroying a running `QThread` during interpreter teardown.
+
 ---
 
 ## 6. Configuration
@@ -252,7 +264,7 @@ On macOS, new entries use the fixed accounts `openai-api-key-v2` and `elevenlabs
 
 Confirmed removal disables both macOS accounts immediately in the running configuration and on disk, even if the user cancels Settings or changes microphones afterward. For each entry macOS refuses to delete, spkup attempts to overwrite the value with `spkup:removed` and checks the result by reading it back without interaction. This marker is never used as a credential. Settings names each remaining entry for manual removal in Keychain Access and warns that the key might remain if verification failed. Only a verified new key reactivates the `-v2` account across restarts.
 
-Save and Cancel clear the password fields. Each modal Settings session joins its voice workers before scheduling the dialog for deletion. The nested model download dialog joins its worker when its own modal loop exits.
+Save and Cancel clear the password fields. The dialog and its model download progress window can be released while cancelled requests finish in the background.
 
 Windows keeps the existing credential account. Saving a new or reused key replaces its value with the key and Base URL together and clears the legacy approval. Versions through 0.8.0 expect only the key, so users who downgrade after this change must enter it again.
 

@@ -144,8 +144,12 @@ class VoiceListWorker(QThread):
 
     def run(self) -> None:
         try:
-            self.loaded.emit(list_elevenlabs_voices(self._api_key))
+            voices = list_elevenlabs_voices(self._api_key)
+            if not self.isInterruptionRequested():
+                self.loaded.emit(voices)
         except Exception as exc:
+            if self.isInterruptionRequested():
+                return
             reason = request_error(exc)
             _log.warning("Could not list ElevenLabs voices: %s", reason)
             self.failed.emit(reason)
@@ -236,16 +240,23 @@ class _SpeechWorker(QThread):
         self._response = None
 
     def stop(self) -> None:
+        if self._stopped.is_set():
+            return
         self._stopped.set()
         process = self._process
         if process is not None and process.poll() is None:
             process.terminate()
         response = self._response
         if response is not None:
-            try:
-                response.close()  # unblocks a pending read
-            except Exception:
-                pass
+            # BufferedReader.close can wait for a read holding the buffer lock.
+            threading.Thread(target=self._close_response, args=(response,), daemon=True).start()
+
+    @staticmethod
+    def _close_response(response) -> None:
+        try:
+            response.close()
+        except Exception:
+            pass
 
     def run(self) -> None:
         if self._api_key:
@@ -280,7 +291,11 @@ class _SpeechWorker(QThread):
         )
         with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
             self._response = response
+            if self._stopped.is_set():
+                return
             first = response.read1(8192)
+            if self._stopped.is_set():
+                return
             if not first:
                 raise ValueError("empty audio stream")
             with sd.RawOutputStream(samplerate=SAMPLE_RATE, channels=1, dtype="int16") as out:

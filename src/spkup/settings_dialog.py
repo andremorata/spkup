@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import dataclasses
 import html
+import threading
 import time
 from typing import cast
 
@@ -71,6 +72,7 @@ from spkup.read_aloud import (
     elevenlabs_key_accounts,
     list_system_voices,
 )
+from spkup.settings_workers import settings_workers
 from spkup.transcriber import VOCABULARY_PROMPT_MAX_CHARS
 from spkup.update_checker import RELEASES_PAGE_URL, UpdateInfo
 from spkup.updater import can_auto_apply_update
@@ -949,12 +951,21 @@ class SettingsDialog(QDialog):
         super().done(a0)
 
     def dispose(self) -> None:
-        """Join the dialog's workers even if the modal loop exited without done()."""
+        """Drop UI callbacks and let pending requests finish outside this dialog."""
         if self._test_worker is not None:
-            self._test_worker.stop()
-            self._test_worker.wait()
+            preview = self._test_worker
+            preview.notice.disconnect(self._voice_status.setText)
+            preview.finished.disconnect(self._on_voice_test_finished)
+            preview.stop()
+            settings_workers().retain(preview)
+            self._test_worker = None
         if self._voice_list_worker is not None:
-            self._voice_list_worker.wait()
+            voices = self._voice_list_worker
+            voices.loaded.disconnect(self._on_elevenlabs_voices_loaded)
+            voices.failed.disconnect(self._on_voice_list_failed)
+            voices.requestInterruption()
+            settings_workers().retain(voices)
+            self._voice_list_worker = None
         self.deleteLater()
 
     def _elevenlabs_key(self) -> str | None:
@@ -1076,6 +1087,8 @@ class SettingsDialog(QDialog):
         self._model_combo.setItemText(idx, f"{badge}  {model_size}{suffix}")
 
     def _on_download(self) -> None:
+        if self._download_worker is not None or settings_workers().download_pending():
+            return
         model_size = self._model_combo.currentData()
 
         size_hint = format_model_size(model_size)
@@ -1095,29 +1108,34 @@ class SettingsDialog(QDialog):
         self._download_worker = _ModelDownloadWorker(model_size)
         self._download_worker.download_succeeded.connect(self._on_download_done)
         self._download_worker.error.connect(self._on_download_error)
-        self._progress_dlg.canceled.connect(self._download_worker.terminate)
         self._download_worker.start()
+        settings_workers().retain(self._download_worker)
         try:
             self._progress_dlg.exec()
         finally:
-            # Cancel requests termination asynchronously. Join before another
-            # download can replace this worker or Settings can be destroyed.
-            self._download_worker.wait()
+            worker = self._download_worker
+            worker.download_succeeded.disconnect(self._on_download_done)
+            worker.error.disconnect(self._on_download_error)
+            if self._progress_dlg.wasCanceled() and worker.isRunning():
+                # Even requesting termination can block in native code.
+                threading.Thread(target=worker.terminate, daemon=True).start()
             self._download_worker = None
             self._progress_dlg.deleteLater()
             self._progress_dlg = None
 
     def _on_download_done(self) -> None:
-        if self._progress_dlg is not None:
-            self._progress_dlg.close()
+        if self.sender() is not self._download_worker or self._progress_dlg is None:
+            return
+        self._progress_dlg.accept()
         model_size = self._model_combo.currentData()
         self._set_combo_badge(model_size, "✓")
         self._download_btn.setVisible(False)
         self._delete_btn.setVisible(True)
 
     def _on_download_error(self, msg: str) -> None:
-        if self._progress_dlg is not None:
-            self._progress_dlg.close()
+        if self.sender() is not self._download_worker or self._progress_dlg is None:
+            return
+        self._progress_dlg.reject()
         QMessageBox.critical(self, "Download failed", msg)
 
     def _on_delete(self) -> None:

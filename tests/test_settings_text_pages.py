@@ -12,7 +12,7 @@ from spkup.app import App
 from spkup.config import AppConfig, load, save
 from spkup.keychain import get_first_secret
 from spkup.post_processing import KEYRING_SERVICE, KEYRING_USERNAME, get_openai_key, pack_openai_key
-from spkup.read_aloud import elevenlabs_key_accounts
+from spkup.read_aloud import VoiceListWorker, _SpeechWorker, elevenlabs_key_accounts
 from spkup.settings_dialog import SettingsDialog, parse_replacements
 
 _qapp: QApplication = QApplication.instance() or QApplication(sys.argv[:1])  # type: ignore[assignment]
@@ -51,18 +51,25 @@ def test_settings_close_clears_keys_and_releases_widgets(
     app._on_settings_saved = saved.append
     refs = []
     remaining = []
-    preview = Mock()
-    voices = Mock()
+    # Keep real Qt connections. A Mock signal records the bound method passed
+    # to disconnect, keeping a reference to the dialog under test.
+    preview = _SpeechWorker("test", None, 0)
+    voices = VoiceListWorker("fake")
+    preview.start = voices.start = lambda: None
+    voices.requestInterruption = Mock()
+    monkeypatch.setattr("spkup.settings_dialog._SpeechWorker", lambda *args: preview)
+    monkeypatch.setattr("spkup.settings_dialog.VoiceListWorker", lambda key: voices)
 
     def close_dialog(dialog):
         refs.extend(weakref.ref(w) for w in (dialog, dialog._device_combo, dialog._compute_combo))
         fields = [dialog._api_key_edit]
         if mac:
             fields.append(dialog._elevenlabs_key_edit)
-            dialog._test_worker = preview
-            dialog._voice_list_worker = voices
         for field in fields:
             field.setText("test-key")
+        if mac:
+            dialog._on_test_voice()
+            dialog._load_elevenlabs_voices()
         if save_changes:
             dialog._on_save()
         else:
@@ -77,18 +84,18 @@ def test_settings_close_clears_keys_and_releases_widgets(
     assert not any(remaining)
     assert all(ref() is None for ref in refs)
     if mac:
-        preview.stop.assert_called_once_with()
-        preview.wait.assert_called_once_with()
-        voices.wait.assert_called_once_with()
+        assert preview._stopped.is_set()
+        voices.requestInterruption.assert_called_once_with()
 
 
-def test_download_releases_progress_dialog_after_join(monkeypatch, dialog_factory):
+def test_download_releases_progress_dialog_without_waiting(monkeypatch, dialog_factory):
     dialog, _ = dialog_factory(AppConfig())
     worker = Mock()
+    worker.isRunning.return_value = False
     monkeypatch.setattr("spkup.settings_dialog._ModelDownloadWorker", lambda size: worker)
     monkeypatch.setattr(QProgressDialog, "exec", lambda progress: progress.reject())
     dialog._on_download()
-    worker.wait.assert_called_once_with()
+    worker.wait.assert_not_called()
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     assert not dialog.findChildren(QProgressDialog)
     dialog.dispose()
