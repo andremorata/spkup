@@ -50,9 +50,9 @@ jobs:
           set -euo pipefail
           latest_tag="$(git tag -l 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)"
 
-          if [[ -z "$latest_tag" ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" || -z "$latest_tag" ]]; then
             new_version="$(python -c "namespace = {}; exec(compile(open('src/spkup/__init__.py', encoding='utf-8').read(), 'src/spkup/__init__.py', 'exec'), namespace); print(namespace['__version__'])")"
-            echo "No tags found. Using version from __init__.py: $new_version"
+            echo "Using version from __init__.py: $new_version"
           else
             base_version="${latest_tag#v}"
             IFS=. read -r major minor patch <<< "$base_version"
@@ -232,7 +232,7 @@ jobs:
       - prepare-nightly
       - build-windows
       - build-macos-arm64
-    if: needs.prepare-nightly.outputs.has_changes == 'true'
+    if: github.event_name == 'schedule' && needs.prepare-nightly.outputs.has_changes == 'true'
     runs-on: ubuntu-latest
 
     steps:
@@ -281,3 +281,8 @@ jobs:
           files: |
             release-assets/${{ needs.prepare-nightly.outputs.windows_archive_name }}
             release-assets/spkup-${{ needs.prepare-nightly.outputs.version }}-macos-arm64*.zip
+
+      - name: Update the Homebrew cask
+        env:
+          TAP_DEPLOY_KEY: ${{ secrets.TAP_DEPLOY_KEY }}
+        run: python3 scripts/update_homebrew_cask.py "${{ needs.prepare-nightly.outputs.version }}"
