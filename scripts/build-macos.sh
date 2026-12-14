@@ -26,12 +26,9 @@ echo "==> Installing build dependencies"
 "$py" -m pip install --quiet -e ".[build]"
 
 echo "==> Building spkup.app"
-rm -rf build dist
-"$py" -m PyInstaller --clean --noconfirm --log-level WARN spkup-macos.spec
-file dist/spkup.app/Contents/MacOS/spkup | grep -q arm64 || {
-  echo "error: dist/spkup.app is not an arm64 build" >&2
-  exit 1
-}
+PYTHON="$py" scripts/freeze-macos.sh
+# The freeze leaves the macOS 14 MLX in .venv; source runs want the one for this macOS.
+"$py" -m pip install --quiet --force-reinstall --no-deps mlx mlx-metal
 scripts/sign-macos.sh dist/spkup.app
 
 # Only the copy being replaced must quit; a spkup running from elsewhere keeps running.

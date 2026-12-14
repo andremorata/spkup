@@ -1,0 +1,155 @@
+"""MLX choice, minimum macOS check and license texts. Nothing here loads the real MLX."""
+
+import importlib.util
+import logging
+import plistlib
+import subprocess
+from importlib.machinery import ExtensionFileLoader
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
+
+import pytest
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+
+
+def _load(name: str) -> ModuleType:
+    spec = importlib.util.spec_from_file_location(name, SCRIPTS / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+rthook_mlx = _load("rthook_mlx")
+check_macos_minos = _load("check_macos_minos")
+third_party_licenses = _load("third_party_licenses")
+
+
+# macOS 14.4, 15.7, 26.1, 26.2 and 27.2
+@pytest.mark.parametrize(
+    ("darwin", "fast"),
+    [("23.4.0", False), ("24.6.0", False), ("25.1.0", False), ("25.2.0", True), ("27.2.0", True)],
+)
+def test_fast_mlx_needs_macos_26_2(darwin, fast) -> None:
+    assert rthook_mlx.runs_fast_mlx(darwin) is fast
+
+
+def test_fast_mlx_finder_only_answers_for_mlx_core(tmp_path) -> None:
+    finder = rthook_mlx.FastMlxFinder(tmp_path)
+
+    assert finder.find_spec("mlx") is None
+    assert finder.find_spec("mlx.nn") is None
+    assert Path(finder.find_spec("mlx.core").origin).parent == tmp_path / "mlx-macos26"
+
+
+@pytest.mark.parametrize(("broken", "used"), [(False, "mlx-macos26"), (True, "mlx")])
+def test_fast_mlx_falls_back_to_the_macos_14_build(monkeypatch, caplog, tmp_path, broken, used) -> None:
+    def create_module(self, spec):
+        if broken and "mlx-macos26" in self.path:
+            raise ImportError("Library not loaded")
+        return SimpleNamespace(path=self.path)
+
+    spec = rthook_mlx.FastMlxFinder(tmp_path).find_spec("mlx.core")
+    monkeypatch.setattr(ExtensionFileLoader, "create_module", create_module)
+    with caplog.at_level(logging.INFO, "spkup.mlx"):
+        module = spec.loader.create_module(spec)
+
+    assert Path(module.path).parent.name == Path(spec.origin).parent.name == used
+    assert ("did not load" in caplog.text) is broken
+    assert f"MLX loaded from {spec.origin}" in caplog.text
+
+
+def _app(tmp_path: Path, binaries: dict[str, str | None], monkeypatch) -> Path:
+    app = tmp_path / "spkup.app"
+    for name in binaries:
+        (app / name).parent.mkdir(parents=True, exist_ok=True)
+        (app / name).write_bytes(b"\xcf\xfa\xed\xfe")
+    (app / "Contents").mkdir(parents=True, exist_ok=True)
+    (app / "Contents" / "Info.plist").write_bytes(plistlib.dumps({"LSMinimumSystemVersion": "14.4"}))
+    monkeypatch.setattr(
+        check_macos_minos, "minos", lambda path: binaries[path.relative_to(app).as_posix()]
+    )
+    return app
+
+
+def test_minos_check_accepts_the_declared_version_and_the_fast_mlx(monkeypatch, tmp_path) -> None:
+    binaries = {"Contents/a": "14.4", "Contents/b": "11.0", "Contents/mlx-macos26/core.so": "26.2"}
+
+    assert check_macos_minos.too_new(_app(tmp_path, binaries, monkeypatch)) == []
+
+
+@pytest.mark.parametrize(
+    ("binaries", "problem"),
+    [
+        ({"Contents/a": "14.5"}, "needs macOS 14.5, limit is 14.4"),
+        ({"Contents/mlx/core.so": "26.2"}, "needs macOS 26.2, limit is 14.4"),
+        ({"Contents/mlx-macos26/core.so": "27.0"}, "needs macOS 27.0, limit is 26.2"),
+        ({"Contents/a": None}, "no arm64 minimum macOS found"),
+        ({}, "no binaries found"),
+    ],
+)
+def test_minos_check_reports_a_binary_that_is_too_new(monkeypatch, tmp_path, binaries, problem) -> None:
+    (found,) = check_macos_minos.too_new(_app(tmp_path, binaries, monkeypatch))
+
+    assert problem in found
+
+
+@pytest.mark.parametrize(
+    ("otool", "expected"),
+    [
+        ("      cmd LC_BUILD_VERSION\n platform 1\n    minos 14.4\n      sdk 15.0\n", "14.4"),
+        ("      cmd LC_VERSION_MIN_MACOSX\n  cmdsize 16\n  version 11.0\n      sdk 11.1\n", "11.0"),
+        ("", None),
+    ],
+)
+def test_minos_reads_both_load_commands(monkeypatch, otool, expected) -> None:
+    monkeypatch.setattr(subprocess, "run", lambda *_a, **_k: SimpleNamespace(stdout=otool))
+
+    assert check_macos_minos.minos(Path("any")) == expected
+
+
+class _Distribution:
+    def __init__(self, root: Path, name: str, files: list[str]) -> None:
+        self.metadata = {"Name": name}
+        self.files = [Path(file) for file in files]
+        self._root = root
+        for file in self.files:
+            (root / file).parent.mkdir(parents=True, exist_ok=True)
+            (root / file).write_text("text", encoding="utf-8")
+
+    def locate_file(self, file: Path) -> Path:
+        return self._root / file
+
+
+def _licenses(monkeypatch, tmp_path: Path, bundled: str, *files: str) -> set[str]:
+    dists = [
+        _Distribution(tmp_path, "some.package", list(files)),
+        _Distribution(tmp_path, "not-bundled", ["other/code.py"]),
+        _Distribution(tmp_path, "pyinstaller", ["pyinstaller.dist-info/COPYING.txt"]),
+    ]
+    monkeypatch.setattr(third_party_licenses, "distributions", lambda: dists)
+    toc = [("name", str(tmp_path / bundled), "BINARY")]
+    return {name for name, _source, _type in third_party_licenses.license_entries(toc)}
+
+
+def test_licenses_cover_bundled_packages_and_the_static_texts(monkeypatch, tmp_path) -> None:
+    names = _licenses(
+        monkeypatch, tmp_path, "pkg/code.so", "pkg/code.so", "pkg.dist-info/licenses/LICENSE.txt"
+    )
+
+    assert "third-party-licenses/some-package/licenses_LICENSE.txt" in names
+    assert "third-party-licenses/pyinstaller/COPYING.txt" in names
+    assert "third-party-licenses/README.md" in names
+    assert not any("not-bundled" in name for name in names)
+
+
+def test_licenses_fail_the_build_when_a_text_is_missing(monkeypatch, tmp_path) -> None:
+    with pytest.raises(SystemExit, match="some-package"):
+        _licenses(monkeypatch, tmp_path, "pkg/code.so", "pkg/code.so")
+
+
+def test_licenses_fail_the_build_on_an_unknown_native_library(monkeypatch, tmp_path) -> None:
+    library = "av/.dylibs/libnewcodec.1.dylib"
+
+    with pytest.raises(SystemExit, match="libnewcodec"):
+        _licenses(monkeypatch, tmp_path, library, library, "av.dist-info/LICENSE")

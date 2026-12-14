@@ -21,7 +21,7 @@ mlx="$("$py" -c 'from importlib.metadata import version; print(version("mlx"))')
 
 "$py" -m PyInstaller --clean --noconfirm --log-level WARN spkup-macos.spec
 
-file dist/spkup.app/Contents/MacOS/spkup | grep -q arm64 || {
+grep -q arm64 <<< "$(file dist/spkup.app/Contents/MacOS/spkup)" || {
   echo "error: dist/spkup.app is not an arm64 build" >&2
   exit 1
 }
