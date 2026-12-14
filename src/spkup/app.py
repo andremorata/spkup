@@ -466,10 +466,12 @@ class App(QObject):
             None,
             "spkup update",
             (
-                f"spkup cannot install version {update.version} by itself, because it is signed "
-                "with an identity that this version does not know.\n\n"
-                f"Download it from {update.html_url} and replace spkup.app.\n\n"
-                "Open the download page now?"
+                f"spkup did not install version {update.version}, because it is signed with an "
+                "identity that this version does not know. Either spkup changed its signing "
+                "certificate, or the file is not genuine.\n\n"
+                "Read the release page before you install it by hand. If it does not mention a "
+                f"new certificate, do not install it.\n\n{update.html_url}\n\n"
+                "Open the release page now?"
             ),
         )
         if reply == QMessageBox.StandardButton.Yes:

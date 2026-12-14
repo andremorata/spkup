@@ -253,6 +253,8 @@ def check_macos_bundle(new_app: Path, current_app: Path, version: str) -> None:
     try:
         _run(["codesign", "--verify", "--strict", f"-R={requirement}", str(new_app)])
     except UpdateApplyError as exc:
+        if "failed to satisfy" not in str(exc):
+            raise  # codesign itself failed, which says nothing about the signer
         _log.error("Update %s refused: %s", version, exc)
         raise UnknownSignerError(
             f"spkup {version} is signed with an identity that this version does not know, "

@@ -36,13 +36,18 @@ os.wait()
 
 
 @pytest.fixture
-def limited(monkeypatch, tmp_path):
+def limited_module():
     spec = importlib.util.spec_from_file_location("run_limited", SCRIPT)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    monkeypatch.setattr(module, "_free_percent", lambda: 100)
-    monkeypatch.setattr(module.tempfile, "gettempdir", lambda: str(tmp_path))
     return module
+
+
+@pytest.fixture
+def limited(monkeypatch, tmp_path, limited_module):
+    monkeypatch.setattr(limited_module, "_free_percent", lambda: 100)
+    monkeypatch.setattr(limited_module.tempfile, "gettempdir", lambda: str(tmp_path))
+    return limited_module
 
 
 def _alive(pid: int) -> bool:
@@ -159,8 +164,10 @@ def test_refuses_the_installed_app(limited) -> None:
 
 
 @pytest.mark.parametrize("signum", [signal.SIGTERM, getattr(signal, "SIGKILL", None)])  # no SIGKILL on Windows
-def test_command_ends_when_the_runner_is_killed(tmp_path, signum) -> None:
+def test_command_ends_when_the_runner_is_killed(limited_module, tmp_path, signum) -> None:
     """SIGTERM cleans up at once. After SIGKILL the alarm set before exec ends the command."""
+    if limited_module._free_percent() < limited_module.MIN_FREE_PERCENT_TO_START:
+        pytest.skip("the real runner refuses to start with so little free memory")
     pid_file = tmp_path / "pid"
     code = f"import os, sys; open(sys.argv[1], 'w').write(str(os.getpid())); {SLEEP}"
     runner = subprocess.Popen(

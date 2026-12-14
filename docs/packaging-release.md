@@ -218,7 +218,7 @@ Packaged builds check GitHub Releases on startup by default. The runtime updater
 The apply flow is staged because neither platform can safely replace the running app. After the user confirms, spkup downloads the ZIP under the platform update staging folder.
 
 - Windows: validates that the ZIP contains the expected `spkup.exe`, launches a helper PowerShell process, exits, and lets the helper extract and start the new bundle.
-- macOS: extracts the ZIP with `ditto` into `.spkup-update-X.Y.Z/` in the folder that holds the installed `spkup.app` (same volume, so the swap is a rename). It checks the bundle id, the version, `codesign --verify --deep --strict`, and that one of the two identities in §7 signed the new app. An installed app that is already on Developer ID accepts only Developer ID. When the signer is neither, spkup says so, offers the release page, and does not download that version again. A helper bash process waits up to 30 s for spkup to quit (otherwise it cancels), then swaps the new and old app in one atomic step (`renamex_np` with `RENAME_SWAP`, called through `osascript -l JavaScript`), so the install path always holds a whole app even if the helper dies. It opens the new app and waits up to 45 s for the start marker `~/Library/Caches/spkup/updates/X.Y.Z/started`, which the new version writes 5 s after launch. With the marker, or with the new app still running, the update stays even if the user quits it right away; otherwise the helper swaps the previous version back. Its log is `~/Library/Caches/spkup/updates/X.Y.Z/apply-update.log`. The folder must be writable by the user; a translocated app (run from the ZIP without moving it) is refused. Files downloaded with `urllib` get no `com.apple.quarantine` attribute, so Gatekeeper does not block the new app.
+- macOS: extracts the ZIP with `ditto` into `.spkup-update-X.Y.Z/` in the folder that holds the installed `spkup.app` (same volume, so the swap is a rename). It checks the bundle id, the version, `codesign --verify --deep --strict`, and that one of the two identities in §7 signed the new app. An installed app that is already on Developer ID accepts only Developer ID. When the signer is neither, spkup warns that the file may not be genuine, offers the release page, and does not download that version again. A helper bash process waits up to 30 s for spkup to quit (otherwise it cancels), then swaps the new and old app in one atomic step (`renamex_np` with `RENAME_SWAP`, called through `osascript -l JavaScript`), so the install path always holds a whole app even if the helper dies. It opens the new app and waits up to 45 s for the start marker `~/Library/Caches/spkup/updates/X.Y.Z/started`, which the new version writes 5 s after launch. With the marker, or with the new app still running, the update stays even if the user quits it right away; otherwise the helper swaps the previous version back. Its log is `~/Library/Caches/spkup/updates/X.Y.Z/apply-update.log`. The folder must be writable by the user; a translocated app (run from the ZIP without moving it) is refused. Files downloaded with `urllib` get no `com.apple.quarantine` attribute, so Gatekeeper does not block the new app.
 
 Current limitations:
 
@@ -253,20 +253,20 @@ gh secret set NOTARY_ISSUER_ID -R andremorata/spkup            # asks for the is
 
 `DeveloperID.p12` is the "Developer ID Application" certificate with its private key, exported from Keychain Access. The `.p8` file, its key id and the issuer id come from App Store Connect → Users and Access → Integrations → App Store Connect API.
 
-Do not create the secrets before the order below says so. The nightly publishes as soon as `main` has a new commit.
+Do not create the secrets before the order below says so, because the next release would use them. Once a notarized release is out, never delete them. Apps on Developer ID refuse the self-signed build that would follow.
 
 ### Moving to Developer ID
 
 Version 0.7.1 and earlier refuse any signer other than their own, so users need one self-signed release in between, the bridge. It already knows both identities.
 
-1. Publish the bridge, with no Developer ID secrets.
+1. Run `release.yml` by hand with no Developer ID secrets, to see the self-signed build work without publishing. Then publish the bridge.
 2. Update a 0.7.1 install to the bridge. Change the download button of the site, which looks for the old ZIP name.
 3. Create the five secrets.
 4. Make a proof build: run `release.yml` by hand (`gh workflow run release.yml -R andremorata/spkup`). It signs and notarizes the Mac ZIP and leaves it as a workflow artifact. It creates no tag and no release.
 5. Install the proof build and dictate one sentence. No automated test records from the microphone.
 6. Publish the first notarized release.
 
-Between steps 3 and 6, any commit to `main` makes the nightly publish a notarized release early.
+A release comes from a `vX.Y.Z` tag, from `nightly.yml` started by hand, or from its schedule. The schedule has not run since 2026-08-18, and I do not know why. Do not wait for it, and do not assume it stays quiet. If it runs between steps 3 and 6 and `main` has new commits, it publishes a notarized release early.
 
 0.7.1 skips the `-notarized` name and finds the bridge behind it, as long as the bridge is among the 30 newest releases, the only ones it reads. After that, users of 0.7.1 have to download by hand.
 

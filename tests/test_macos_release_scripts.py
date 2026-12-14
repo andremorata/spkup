@@ -28,8 +28,8 @@ FAKES = {
         esac""",
     "codesign": """
         case "$1" in
-          -dv) echo "TeamIdentifier=${TEAM:-not set}"; echo "flags=0x10000(runtime)" ;;
-          -d) echo "designated => fake" ;;
+          -dv) echo "TeamIdentifier=${TEAM:-not set}" >&2; echo "flags=0x10000(runtime)" >&2 ;;
+          -d) echo "designated => fake" >&2 ;;
         esac""",
     "xcrun": """
         case "$1 $2" in
@@ -37,7 +37,7 @@ FAKES = {
           "stapler staple") exit "${STAPLE_EXIT:-0}" ;;
           "stapler validate") exit "${TICKET_EXIT:-0}" ;;
         esac""",
-    "spctl": 'echo "source=${GATEKEEPER:-Notarized Developer ID}"',
+    "spctl": 'echo "source=${GATEKEEPER:-Notarized Developer ID}" >&2',
 }
 
 
@@ -99,6 +99,7 @@ def test_sign_without_developer_id_uses_the_self_signed_identity_and_says_so(run
     assert result.returncode == 0, result.stderr
     assert "No Developer ID secrets" in result.stdout
     assert all("--sign BBBB" in call and "runtime" not in call for call in _signatures(calls))
+    assert all("--keychain" in call for call in _signatures(calls))
     assert not any(call.startswith("xcrun") for call in calls)
 
 

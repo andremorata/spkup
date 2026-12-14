@@ -69,6 +69,7 @@ import_identity() {
 sign_app() {
   local identity="$1"
   shift
+  if [ -n "$keychain" ]; then set -- "$@" --keychain "$keychain"; fi
   find "$app/Contents" -depth -type f -print0 | xargs -0 file --no-pad \
     | sed -n 's/: *Mach-O.*//p' | sed 's/ (for architecture.*//' | awk '!seen[$0]++' \
     | tr '\n' '\0' > "$work/binaries"

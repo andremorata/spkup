@@ -301,6 +301,21 @@ def test_stage_update_remembers_a_refused_signer(monkeypatch, tmp_path) -> None:
     assert not zip_path.exists()
 
 
+def test_check_macos_bundle_does_not_blame_the_signer_when_codesign_fails(monkeypatch, tmp_path) -> None:
+    current = _fake_app(tmp_path / "current.app", "1.2.2")
+
+    def fake_run(command):
+        if any(arg.startswith("-R=") for arg in command):
+            raise UpdateApplyError("codesign failed: timed out after 600 seconds")
+        return ""
+
+    monkeypatch.setattr("spkup.updater._run", fake_run)
+    with pytest.raises(UpdateApplyError, match="timed out") as caught:
+        check_macos_bundle(_fake_app(tmp_path / "new.app", "1.2.3"), current, "1.2.3")
+
+    assert not isinstance(caught.value, UnknownSignerError)
+
+
 def test_stage_update_lets_other_failures_be_tried_again(monkeypatch, tmp_path) -> None:
     _stage_macos_update(monkeypatch, tmp_path, UpdateApplyError("disk full"))
 
