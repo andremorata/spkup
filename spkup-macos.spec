@@ -1,12 +1,14 @@
 """PyInstaller baseline for building the macOS ARM64 spkup release artifact.
 
-Build command:
-    pyinstaller --clean spkup-macos.spec
+Build command (fetches both MLX builds first, then checks the result):
+    scripts/freeze-macos.sh
 
 This spec omits Windows-only NVIDIA CUDA runtime collection. Transcription runs
 on the Apple GPU through mlx-whisper; faster-whisper stays bundled for its
 Silero VAD. torch is excluded: mlx-whisper only imports it in its checkpoint
 conversion script, which spkup never runs.
+
+The bundle carries two builds of MLX: see scripts/rthook_mlx.py.
 """
 
 import sys
@@ -17,9 +19,10 @@ from PyInstaller.utils.hooks import collect_all, collect_submodules
 
 project_root = Path(SPECPATH).resolve()
 src_root = project_root / "src"
-sys.path.insert(0, str(src_root))
+sys.path[:0] = [str(src_root), str(project_root / "scripts")]
 
 from spkup import __version__
+from third_party_licenses import license_entries
 
 spkup_datas, spkup_binaries, spkup_hiddenimports = collect_all("spkup")
 fw_datas, fw_binaries, fw_hiddenimports = collect_all("faster_whisper")
@@ -56,11 +59,20 @@ a = Analysis(
     hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
-    runtime_hooks=[],
+    runtime_hooks=[str(project_root / "scripts" / "rthook_mlx.py")],
     excludes=["torch"],
     noarchive=False,
     optimize=0,
 )
+a.datas += license_entries(a.pure, a.binaries, a.datas)
+# Added after Analysis, which would rewrite the library paths of this second MLX build
+# to point at the first one.
+fast_mlx = project_root / "build" / "mlx-macos26" / "mlx"
+a.datas += [
+    (f"mlx-macos26/{path.relative_to(fast_mlx)}", str(path), "DATA")
+    for path in [*fast_mlx.glob("core.*.so"), *sorted((fast_mlx / "lib").iterdir())]
+    if path.is_file()
+]
 pyz = PYZ(a.pure)
 
 exe = EXE(
@@ -98,6 +110,8 @@ app = BUNDLE(
         "CFBundleDisplayName": "spkup",
         "CFBundleShortVersionString": __version__,
         "CFBundleVersion": __version__,
+        # The highest minimum among the bundled libraries (PyQt6). check_macos_minos.py enforces it.
+        "LSMinimumSystemVersion": "14.4",
         "LSUIElement": True,
         "NSMicrophoneUsageDescription": (
             "spkup records microphone audio while the push-to-talk trigger is active."
