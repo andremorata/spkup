@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import dataclasses
+import html
 import time
 from typing import cast
 
@@ -33,9 +34,16 @@ from spkup.autostart import (
     enable_autostart,
     is_autostart_enabled,
 )
-from spkup.config import AppConfig, save
+from spkup.config import AppConfig, retire_key_accounts, save
 from spkup.hotkey import parse_hotkey
-from spkup.keychain import get_secret, has_secret, set_secret
+from spkup.keychain import (
+    api_key_accounts,
+    get_first_secret,
+    has_secret,
+    preferred_account,
+    remove_api_secret,
+    save_api_secret,
+)
 from spkup.model_manager import (
     _ModelDownloadWorker,
     delete_model,
@@ -43,7 +51,16 @@ from spkup.model_manager import (
     is_downloaded,
 )
 from spkup.platform_support import is_macos, supports_playback_mute, uses_mlx_engine
-from spkup.post_processing import KEYRING_SERVICE, KEYRING_USERNAME, OPENAI_BASE_URL
+from spkup.post_processing import (
+    KEYRING_SERVICE,
+    KEYRING_USERNAME,
+    OPENAI_BASE_URL,
+    get_openai_key,
+    loopback_base_url,
+    normalize_base_url,
+    openai_key_accounts,
+    pack_openai_key,
+)
 from spkup.read_aloud import KEYRING_USERNAME as ELEVENLABS_KEYRING_USERNAME
 from spkup.read_aloud import (
     SPEED_MAX,
@@ -51,11 +68,23 @@ from spkup.read_aloud import (
     TEST_PHRASE,
     VoiceListWorker,
     _SpeechWorker,
+    elevenlabs_key_accounts,
     list_system_voices,
 )
 from spkup.transcriber import VOCABULARY_PROMPT_MAX_CHARS
 from spkup.update_checker import RELEASES_PAGE_URL, UpdateInfo
 from spkup.updater import can_auto_apply_update
+
+_PRIVACY_LINK = '<a href="https://pmr.dev/spkup/privacidade.html">Privacy policy</a>'
+_TERMS_LINK = '<a href="https://pmr.dev/spkup/termos.html">Terms of use</a>'
+
+
+def _linked_note(text: str) -> QLabel:
+    label = QLabel(text)
+    label.setWordWrap(True)
+    label.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
+    label.setOpenExternalLinks(True)
+    return label
 
 
 def _detect_cuda() -> bool:
@@ -353,7 +382,7 @@ class SettingsDialog(QDialog):
         self.setMinimumSize(700, 480)
         self.setStyleSheet(_stylesheet(self.palette()))
 
-        # Work on a copy so Cancel discards all changes
+        # Cancel discards draft settings. Confirmed removals update the shared lists immediately.
         self._config = dataclasses.replace(config)
         self._download_worker: _ModelDownloadWorker | None = None
         self._progress_dlg: QProgressDialog | None = None
@@ -683,15 +712,12 @@ class SettingsDialog(QDialog):
         self._provider_fields: dict[str, tuple[str, str, str]] = {}
         self._provider_combo.currentIndexChanged.connect(self._on_provider_changed)
 
-        self._privacy_note = QLabel(
-            "Your transcribed text is sent to the service configured in Base URL. "
-            "If the service is remote, the text leaves your device."
-        )
+        self._privacy_note = _linked_note("")
         self._privacy_note.setObjectName("warning")
-        self._privacy_note.setWordWrap(True)
 
         self._base_url_edit = QLineEdit(config.post_processing_base_url)
         self._base_url_edit.setFixedWidth(240)
+        self._base_url_edit.textChanged.connect(self._update_provider_widgets)
         self._llm_model_edit = QLineEdit(config.post_processing_model)
         self._llm_model_edit.setFixedWidth(240)
 
@@ -726,6 +752,9 @@ class SettingsDialog(QDialog):
         self._api_key_row = provider.row(
             "API key", self._api_key_edit, "Kept in the system keychain, never in config files."
         )
+        self._delete_openai_key_btn = QPushButton("Delete saved key…")
+        self._delete_openai_key_btn.clicked.connect(self._delete_openai_key)
+        self._delete_openai_key_row = provider.row("Saved API key", self._delete_openai_key_btn)
 
         self._instructions_edit = QPlainTextEdit(config.post_processing_instructions)
         self._instructions_edit.setPlaceholderText(
@@ -739,7 +768,7 @@ class SettingsDialog(QDialog):
             "Extra guidance for the model. Your vocabulary is always included.",
         )
 
-        self._cleanup_details = (provider, instructions)
+        self._cleanup_details = (instructions,)
         self._post_processing_toggle.toggled.connect(self._update_cleanup_enabled)
         self._update_cleanup_enabled(config.post_processing_enabled)
         self._update_provider_widgets()
@@ -770,19 +799,34 @@ class SettingsDialog(QDialog):
         self._elevenlabs_key_edit.setFixedWidth(240)
         self._elevenlabs_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
         # Existence only: reading the value would ask for the Keychain password.
-        stored = has_secret(KEYRING_SERVICE, ELEVENLABS_KEYRING_USERNAME)
+        accounts = elevenlabs_key_accounts(config)
+        stored = any(has_secret(KEYRING_SERVICE, account, usable_only=True) for account in accounts)
         self._elevenlabs_key_edit.setPlaceholderText(
             "Stored in the system keychain. Leave blank to keep it."
             if stored
             else "Paste your ElevenLabs API key"
         )
         voice = _Card()
+        self._system_voice_only = QCheckBox()
+        self._system_voice_only.setChecked(config.read_aloud_use_system_voice)
+        system_only_row = voice.row(
+            "Use system voice only", self._system_voice_only,
+            "Read locally and keep your ElevenLabs key for later.",
+        )
+        system_only_row.layout().itemAt(0).layout().addWidget(_linked_note(
+            "When ElevenLabs is used, selected text is sent to ElevenLabs. " + _PRIVACY_LINK
+        ))
         voice.row(
             "ElevenLabs API key",
             self._elevenlabs_key_edit,
-            "Reads with the ElevenLabs voice below; the selected text is sent to ElevenLabs. "
             "Without a key or internet, the system voice reads it.",
         )
+        self._delete_elevenlabs_key_btn = QPushButton("Delete saved key…")
+        self._delete_elevenlabs_key_btn.setEnabled(
+            self._can_delete_key(ELEVENLABS_KEYRING_USERNAME)
+        )
+        self._delete_elevenlabs_key_btn.clicked.connect(self._delete_elevenlabs_key)
+        voice.row("Saved ElevenLabs key", self._delete_elevenlabs_key_btn)
 
         # Only the saved voice until the user opens the list: fetching needs the key.
         self._elevenlabs_voice_combo = _LazyComboBox()
@@ -793,6 +837,11 @@ class SettingsDialog(QDialog):
         )
         self._elevenlabs_voice_combo.about_to_show.connect(self._load_elevenlabs_voices)
         self._elevenlabs_voice_combo.currentIndexChanged.connect(self._on_elevenlabs_voice_changed)
+        self._elevenlabs_voice_combo.setDisabled(config.read_aloud_use_system_voice)
+        self._system_voice_only.toggled.connect(self._elevenlabs_voice_combo.setDisabled)
+        self._system_voice_only.toggled.connect(
+            lambda checked: setattr(self._config, "read_aloud_use_system_voice", checked)
+        )
         voice.row("ElevenLabs voice", self._elevenlabs_voice_combo, "Voices in your account.")
 
         self._system_voice_combo = _LazyComboBox()
@@ -862,6 +911,9 @@ class SettingsDialog(QDialog):
         about.row("Current version", QLabel(__version__))
         about.row("Available version", self._update_status_label)
         about.row("Release notes", self._release_notes_label)
+        about.row("Privacy & terms", _linked_note(
+            f"{_PRIVACY_LINK} · {_TERMS_LINK} (Portuguese)"
+        ))
         about.row(
             "Software update",
             buttons,
@@ -901,9 +953,10 @@ class SettingsDialog(QDialog):
         typed = self._elevenlabs_key_edit.text().strip()
         if typed:
             return typed
-        if not has_secret(KEYRING_SERVICE, ELEVENLABS_KEYRING_USERNAME):
+        accounts = elevenlabs_key_accounts(self._config)
+        if not any(has_secret(KEYRING_SERVICE, account) for account in accounts):
             return None
-        return get_secret(KEYRING_SERVICE, ELEVENLABS_KEYRING_USERNAME)
+        return get_first_secret(KEYRING_SERVICE, accounts)
 
     def _load_elevenlabs_voices(self) -> None:
         worker = self._voice_list_worker
@@ -911,8 +964,8 @@ class SettingsDialog(QDialog):
             return
         try:
             api_key = self._elevenlabs_key()
-        except Exception as exc:
-            self._voice_status.setText(f"Could not read the ElevenLabs key: {exc}")
+        except Exception:
+            self._voice_status.setText("Could not read the ElevenLabs key. Enter it again above.")
             return
         if not api_key:
             self._voice_status.setText("Add an ElevenLabs API key to list your voices.")
@@ -966,9 +1019,9 @@ class SettingsDialog(QDialog):
             worker.stop()
             return
         try:
-            api_key = self._elevenlabs_key()
-        except Exception as exc:
-            self._voice_status.setText(f"Could not read the ElevenLabs key: {exc}")
+            api_key = None if self._system_voice_only.isChecked() else self._elevenlabs_key()
+        except Exception:
+            self._voice_status.setText("Could not read the ElevenLabs key. Enter it again above.")
             api_key = None
         self._test_worker = _SpeechWorker(
             TEST_PHRASE, api_key, time.monotonic(), dataclasses.replace(self._config)
@@ -1111,17 +1164,201 @@ class SettingsDialog(QDialog):
 
     def _update_provider_widgets(self) -> None:
         openai = self._is_openai()
-        for widget in (self._privacy_note, self._api_key_row, self._api_key_edit):
+        try:
+            base_url = normalize_base_url(self._base_url_edit.text())
+        except ValueError:
+            base_url = ""
+        remote = bool(base_url) and not loopback_base_url(base_url)
+        note = "Transcribed text is sent to the service at the Base URL."
+        if remote:
+            note += " The text leaves this device."
+            if base_url.startswith("http://"):
+                note += " This HTTP connection is unencrypted."
+        self._privacy_note.setText(f"{note} {_PRIVACY_LINK}")
+        self._privacy_note.setVisible(openai or remote)
+        for widget in (self._api_key_row, self._api_key_edit, self._delete_openai_key_row):
             widget.setVisible(openai)
         self._llm_model_edit.setPlaceholderText("Model name for this service" if openai else "")
         if not openai:
             return
-        stored = has_secret(KEYRING_SERVICE, KEYRING_USERNAME)
+        stored = base_url and any(
+            has_secret(KEYRING_SERVICE, account, usable_only=True)
+            for account in openai_key_accounts(self._config, base_url)
+        )
+        self._delete_openai_key_btn.setEnabled(self._can_delete_key(KEYRING_USERNAME))
         self._api_key_edit.setPlaceholderText(
             "Stored in the system keychain. Leave blank to keep it."
             if stored
             else "Enter the API key for this service"
         )
+
+    def _has_openai_key(self, base_url: str) -> bool:
+        return any(
+            has_secret(KEYRING_SERVICE, account)
+            for account in openai_key_accounts(self._config, base_url)
+        )
+
+    def _unbound_legacy_key(self) -> bool:
+        return (
+            not self._config.post_processing_approved_url
+            and KEYRING_USERNAME not in self._config.retired_key_accounts
+            and (preferred_account(KEYRING_USERNAME) != KEYRING_USERNAME
+                 or not self._config.post_processing_key_url)
+            and has_secret(KEYRING_SERVICE, KEYRING_USERNAME)
+        )
+
+    def _can_delete_key(self, account: str) -> bool:
+        active = api_key_accounts(KEYRING_SERVICE, account, self._config.retired_key_accounts)
+        for name in (preferred_account(account), account):
+            if name in active and has_secret(KEYRING_SERVICE, name):
+                return True
+            if name in self._config.pending_key_deletions and has_secret(
+                KEYRING_SERVICE, name, check_storage=True
+            ):
+                return True
+        return False
+
+    def _confirm_delete_key(self, account: str, description: str) -> bool:
+        if QMessageBox.question(
+            self, "Delete saved API key?", f"Delete {description} from the system keychain now?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        ) != QMessageBox.StandardButton.Yes:
+            return False
+        preferred = preferred_account(account)
+        accounts = (account, preferred)
+        if preferred != account:
+            try:
+                retire_key_accounts(self._config, accounts)
+            except (OSError, ValueError):
+                QMessageBox.warning(
+                    self, "Key not deleted",
+                    "spkup could not save the removal request. Check disk space and try again.",
+                )
+                return False
+        try:
+            remaining = remove_api_secret(KEYRING_SERVICE, account)
+        except Exception:
+            QMessageBox.warning(self, "Key not deleted", "The system keychain refused the deletion.")
+            return False
+        if preferred != account:
+            cleared_accounts = tuple(name for name in accounts if remaining.get(name, True))
+            if cleared_accounts:
+                try:
+                    retire_key_accounts(self._config, accounts, cleared=cleared_accounts)
+                except (OSError, ValueError):
+                    QMessageBox.warning(
+                        self, "Removal status not saved",
+                        "spkup stopped using the key. Try deleting it again to update its status.",
+                    )
+        if remaining:
+            details = []
+            for name, cleared in remaining.items():
+                status = (
+                    "The key was erased. Only an empty entry remains."
+                    if cleared else "The key may still be stored. spkup could not verify removal."
+                )
+                details.append(f"{name} — {status}")
+            QMessageBox.warning(
+                self,
+                "Keychain entry remains",
+                "spkup stopped using the key. macOS refused to delete these entries. "
+                f"In Keychain Access, find the item “{KEYRING_SERVICE}” and delete the "
+                "following accounts:\n\n" + "\n".join(details),
+            )
+        return True
+
+    def _delete_openai_key(self) -> None:
+        if self._confirm_delete_key(KEYRING_USERNAME, "the OpenAI-compatible API key"):
+            self._api_key_edit.clear()
+            self._post_processing_toggle.setChecked(False)
+        self._update_provider_widgets()
+
+    def _delete_elevenlabs_key(self) -> None:
+        if self._confirm_delete_key(ELEVENLABS_KEYRING_USERNAME, "the ElevenLabs API key"):
+            self._elevenlabs_key_edit.clear()
+            self._elevenlabs_key_edit.setPlaceholderText("Paste your ElevenLabs API key")
+            self._delete_elevenlabs_key_btn.setEnabled(
+                self._can_delete_key(ELEVENLABS_KEYRING_USERNAME)
+            )
+            self._elevenlabs_voices_loaded = False
+
+    def _prepare_openai_key(self, base_url: str, typed_key: str) -> str | None:
+        """Return a key to write, an empty string to keep the key, or None to cancel."""
+        if not typed_key:
+            if not self._post_processing_toggle.isChecked() or self._has_openai_key(base_url):
+                return ""
+            previous_url = ""
+            for candidate in (
+                self._config.post_processing_key_url, self._config.post_processing_approved_url,
+            ):
+                try:
+                    old_url = normalize_base_url(candidate)
+                except ValueError:
+                    continue
+                if self._has_openai_key(old_url):
+                    previous_url = old_url
+                    break
+            unbound = self._unbound_legacy_key()
+            if not previous_url and not unbound:
+                QMessageBox.warning(
+                    self, "API key missing",
+                    "Enter the API key for the configured service, or turn post-processing off.",
+                )
+                return None
+            if QMessageBox.question(
+                self, "Use saved key at this Base URL?",
+                f"<p>Previous Base URL: {html.escape(previous_url or 'Unknown')}<br>"
+                f"New Base URL: <b>{html.escape(base_url)}</b></p>"
+                "Send the saved API key and your transcribed text to the new service?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            ) != QMessageBox.StandardButton.Yes:
+                return None
+            if not previous_url:
+                self._config.post_processing_approved_url = base_url
+                return ""
+            try:
+                typed_key = get_openai_key(self._config, previous_url)
+            except Exception:
+                QMessageBox.warning(
+                    self, "API key unavailable", "Could not read the saved key. Enter it again."
+                )
+                return None
+            if not typed_key:
+                QMessageBox.warning(self, "API key missing", "Enter the API key for this service.")
+                return None
+        return pack_openai_key(base_url, typed_key)
+
+    def _save_key(self, account: str, description: str, value: str) -> bool:
+        try:
+            verified = save_api_secret(KEYRING_SERVICE, account, value)
+        except Exception:
+            QMessageBox.warning(self, "API key not saved", "The system keychain refused the write.")
+            return False
+        preferred = preferred_account(account)
+        if not verified:
+            # An unverified write might have replaced a previously confirmed marker.
+            if (
+                preferred in self._config.retired_key_accounts
+                and preferred not in self._config.pending_key_deletions
+            ):
+                self._config.pending_key_deletions.append(preferred)
+            QMessageBox.warning(
+                self, "API key available for this session only",
+                f"spkup could not verify the saved {description} in the Keychain. "
+                "This key will be used until you quit spkup. If this keeps happening, "
+                f"delete the “{KEYRING_SERVICE}” item with account {preferred} "
+                "in Keychain Access and enter the key again.",
+            )
+        else:
+            self._config.retired_key_accounts = [
+                retired for retired in self._config.retired_key_accounts if retired != preferred
+            ]
+            self._config.pending_key_deletions = [
+                name for name in self._config.pending_key_deletions if name != preferred
+            ]
+        return True
 
     def _on_save(self) -> None:
         if is_macos() and parse_hotkey(self._config.read_aloud_hotkey) == parse_hotkey(
@@ -1142,6 +1379,17 @@ class SettingsDialog(QDialog):
                 "Fill in the base URL and the model, or turn post-processing off.",
             )
             return
+        base_url = self._base_url_edit.text().strip()
+        api_key = self._api_key_edit.text().strip()
+        if self._post_processing_toggle.isChecked() or (self._is_openai() and api_key):
+            try:
+                base_url = normalize_base_url(base_url)
+            except ValueError:
+                QMessageBox.warning(self, "Invalid Base URL", "Enter a valid HTTP or HTTPS Base URL.")
+                return
+        prepared_key = self._prepare_openai_key(base_url, api_key) if self._is_openai() else ""
+        if prepared_key is None:
+            return
         self._config.vocabulary = [
             term.strip()
             for term in self._vocabulary_edit.toPlainText().splitlines()
@@ -1152,36 +1400,15 @@ class SettingsDialog(QDialog):
         )
         self._config.post_processing_enabled = self._post_processing_toggle.isChecked()
         self._config.post_processing_provider = self._provider_combo.currentData()
-        self._config.post_processing_base_url = self._base_url_edit.text().strip()
+        self._config.post_processing_base_url = base_url
         self._config.post_processing_model = self._llm_model_edit.text().strip()
         self._config.post_processing_reasoning_effort = self._effort_combo.currentData()
         self._config.post_processing_instructions = (
             self._instructions_edit.toPlainText().strip()
         )
-        api_key = self._api_key_edit.text().strip()
-        if api_key and self._is_openai():
-            try:
-                set_secret(KEYRING_SERVICE, KEYRING_USERNAME, api_key)
-            except Exception as exc:
-                QMessageBox.warning(self, "API key not saved", str(exc))
-                return
         elevenlabs_key = (
             self._elevenlabs_key_edit.text().strip() if is_macos() else ""
         )
-        if elevenlabs_key:
-            try:
-                set_secret(KEYRING_SERVICE, ELEVENLABS_KEYRING_USERNAME, elevenlabs_key)
-            except Exception as exc:
-                QMessageBox.warning(self, "ElevenLabs key not saved", str(exc))
-                return
-        if self._post_processing_toggle.isChecked() and self._is_openai() and not api_key:
-            if not has_secret(KEYRING_SERVICE, KEYRING_USERNAME):
-                QMessageBox.warning(
-                    self,
-                    "API key missing",
-                    "Enter the API key for the configured service, or turn post-processing off.",
-                )
-                return
         autostart = self._autostart_checkbox.isChecked()
         if autostart_available() and autostart != is_autostart_enabled():
             try:
@@ -1200,7 +1427,25 @@ class SettingsDialog(QDialog):
             if self._config.post_processing_enabled:
                 message += " The LLM still gets every term."
             QMessageBox.information(self, "Vocabulary too long", message)
-        save(self._config)
+        if prepared_key:
+            if not self._save_key(KEYRING_USERNAME, "OpenAI-compatible API key", prepared_key):
+                return
+            self._config.post_processing_key_url = base_url
+            if preferred_account(KEYRING_USERNAME) == KEYRING_USERNAME:
+                self._config.post_processing_approved_url = ""
+        if elevenlabs_key and not self._save_key(
+            ELEVENLABS_KEYRING_USERNAME, "ElevenLabs API key", elevenlabs_key
+        ):
+            return
+        try:
+            save(self._config)
+        except OSError:
+            QMessageBox.warning(
+                self, "Settings not saved",
+                "spkup could not write the settings file. API keys may already have changed. "
+                "Check disk space and permissions, then click Save again.",
+            )
+            return
         self.settings_saved.emit(self._config)
         self.accept()
 

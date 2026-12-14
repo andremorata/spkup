@@ -1,15 +1,17 @@
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
 import re
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Callable
 
 from spkup.config import AppConfig
-from spkup.keychain import get_secret
+from spkup.keychain import api_key_accounts, iter_secrets, key_read_warning, preferred_account
 
 _log = logging.getLogger(__name__)
 
@@ -17,6 +19,90 @@ TIMEOUT_SECONDS = 20
 KEYRING_SERVICE = "spkup"
 KEYRING_USERNAME = "openai-api-key"
 OPENAI_BASE_URL = "https://api.openai.com/v1"
+_BOUND_KEY_PREFIX = "spkup:openai:"
+
+
+def normalize_base_url(value: str) -> str:
+    url = urllib.parse.urlsplit(value.strip())
+    host = url.hostname
+    if (
+        url.scheme not in ("http", "https") or not host
+        or url.username is not None or url.query or url.fragment
+        or any(char.isspace() or char == "\\" for char in value.strip())
+    ):
+        raise ValueError("Enter an HTTP or HTTPS Base URL without credentials, a query or a fragment.")
+    port = url.port
+    default_port = 443 if url.scheme == "https" else 80
+    authority = f"[{host}]" if ":" in host else host
+    if port is not None and port != default_port:
+        authority += f":{port}"
+    return urllib.parse.urlunsplit((url.scheme, authority, url.path.rstrip("/"), "", ""))
+
+
+def loopback_base_url(base_url: str) -> bool:
+    host = urllib.parse.urlsplit(base_url).hostname
+    if host in ("localhost", "localhost."):
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+        return address.is_loopback or address.is_unspecified
+    except ValueError:
+        return False
+
+
+def _same_base_url(saved: str, base_url: str) -> bool:
+    try:
+        return bool(saved) and normalize_base_url(saved) == base_url
+    except ValueError:
+        return False
+
+
+def openai_key_accounts(config: AppConfig, base_url: str) -> tuple[str, ...]:
+    """Only look up accounts that were approved for this Base URL."""
+    eligible = api_key_accounts(KEYRING_SERVICE, KEYRING_USERNAME, config.retired_key_accounts)
+    preferred = preferred_account(KEYRING_USERNAME)
+    accounts = []
+    if preferred in eligible and _same_base_url(config.post_processing_key_url, base_url):
+        accounts.append(preferred)
+    if (
+        KEYRING_USERNAME in eligible
+        and _same_base_url(config.post_processing_approved_url, base_url)
+        and KEYRING_USERNAME not in accounts
+    ):
+        accounts.append(KEYRING_USERNAME)
+    return tuple(accounts)
+
+
+def pack_openai_key(base_url: str, key: str) -> str:
+    # Keep the binding with the credential if config persistence fails or a worker
+    # still holds its previous configuration while Settings replaces the key.
+    return _BOUND_KEY_PREFIX + json.dumps([base_url, key], separators=(",", ":"))
+
+
+def get_openai_key(config: AppConfig, base_url: str) -> str | None:
+    for value in iter_secrets(KEYRING_SERVICE, openai_key_accounts(config, base_url)):
+        if value.startswith(_BOUND_KEY_PREFIX):
+            stored_url, key = json.loads(value.removeprefix(_BOUND_KEY_PREFIX))
+            if stored_url == base_url:
+                return key
+        elif _same_base_url(config.post_processing_approved_url, base_url):
+            return value
+    return None
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        # urllib can forward Authorization even when a redirect changes hosts.
+        return None
+
+
+_opener = urllib.request.build_opener(_NoRedirect())
+_direct = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+
+
+def _open(request: urllib.request.Request):
+    opener = _direct if loopback_base_url(request.full_url) else _opener
+    return opener.open(request, timeout=TIMEOUT_SECONDS)
 
 _THINK_BLOCK = re.compile(r"<think>.*?</think>", re.DOTALL)
 
@@ -50,14 +136,10 @@ def build_system_prompt(vocabulary: list[str], instructions: str) -> str:
     return "\n\n".join(sections)
 
 
-def _describe(exc: Exception) -> str:
+def request_error(exc: Exception) -> str:
     if isinstance(exc, urllib.error.HTTPError):
-        try:
-            detail = json.loads(exc.read())["error"]["message"]
-        except Exception:
-            detail = exc.reason
-        return f"HTTP {exc.code}: {detail}"
-    return str(exc)
+        return f"HTTP {exc.code}"
+    return f"Request failed ({type(exc).__name__})"
 
 
 def warm_up(config: AppConfig) -> None:
@@ -72,16 +154,16 @@ def warm_up(config: AppConfig) -> None:
         "messages": [{"role": "user", "content": "hi"}],
         "max_tokens": 1,
     }
-    request = urllib.request.Request(
-        config.post_processing_base_url.rstrip("/") + "/chat/completions",
-        data=json.dumps(body).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-    )
     try:
-        with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
+        request = urllib.request.Request(
+            normalize_base_url(config.post_processing_base_url) + "/chat/completions",
+            data=json.dumps(body).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        with _open(request) as response:
             response.read()
     except Exception as exc:  # the real call reports failures to the user
-        _log.warning("Post-processing warm-up failed: %s", _describe(exc))
+        _log.warning("Post-processing warm-up failed: %s", request_error(exc))
 
 
 def post_process(
@@ -95,11 +177,20 @@ def post_process(
     model = config.post_processing_model
     started = time.monotonic()
     try:
+        base_url = normalize_base_url(config.post_processing_base_url)
         headers = {"Content-Type": "application/json"}
         if provider == "openai":
-            api_key = get_secret(KEYRING_SERVICE, KEYRING_USERNAME)
+            try:
+                api_key = get_openai_key(config, base_url)
+            except Exception:
+                reason = key_read_warning("OpenAI-compatible API")
+                if reason and on_error is not None:
+                    on_error(reason)
+                return text
             if not api_key:
-                raise ValueError("no OpenAI API key stored")
+                if on_error is not None:
+                    on_error("Enter an API key for this Base URL in Settings.")
+                return text
             headers["Authorization"] = f"Bearer {api_key}"
         body = {
             "model": model,
@@ -117,17 +208,17 @@ def post_process(
         if config.post_processing_reasoning_effort:
             body["reasoning_effort"] = config.post_processing_reasoning_effort
         request = urllib.request.Request(
-            config.post_processing_base_url.rstrip("/") + "/chat/completions",
+            base_url + "/chat/completions",
             data=json.dumps(body).encode("utf-8"),
             headers=headers,
         )
-        with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
+        with _open(request) as response:
             reply = json.loads(response.read())["choices"][0]["message"]["content"]
         cleaned = _THINK_BLOCK.sub("", reply).strip()
         if not cleaned:
             raise ValueError("empty reply")
     except Exception as exc:
-        reason = _describe(exc)
+        reason = request_error(exc)
         _log.warning(
             "Post-processing failed, using raw text (provider=%s, model=%s): %s",
             provider,

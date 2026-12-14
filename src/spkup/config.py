@@ -1,5 +1,6 @@
 import dataclasses
 import json
+import logging
 import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -10,6 +11,8 @@ from spkup.platform_support import (
     default_model_size,
     user_config_dir,
 )
+
+_log = logging.getLogger(__name__)
 
 
 @dataclasses.dataclass
@@ -30,6 +33,8 @@ class AppConfig:
     post_processing_enabled: bool = False
     post_processing_provider: str = "local"
     post_processing_base_url: str = "http://localhost:11434/v1"
+    post_processing_approved_url: str = ""
+    post_processing_key_url: str = ""
     post_processing_model: str = "gemma4:e4b"
     post_processing_instructions: str = ""
     # "" sends nothing (model default); gemma4 and other thinking models are ~5x faster with "none".
@@ -41,8 +46,11 @@ class AppConfig:
     # Shown in Settings so the voice list is fetched only when the user opens the picker.
     read_aloud_elevenlabs_voice_name: str = "Fernanda"
     read_aloud_system_voice: str = "Luciana (Enhanced)"
+    read_aloud_use_system_voice: bool = False
     # 1.0 sends no speed, as before; ElevenLabs accepts 0.7 to 1.2.
     read_aloud_speed: float = 1.0
+    retired_key_accounts: list[str] = dataclasses.field(default_factory=list)
+    pending_key_deletions: list[str] = dataclasses.field(default_factory=list)
 
 
 CONFIG_DIR = user_config_dir()
@@ -68,7 +76,16 @@ def load() -> AppConfig:
     filtered = {key: value for key, value in raw.items() if key in valid_keys}
     values = dataclasses.asdict(default_config())
     values.update(filtered)
-    return AppConfig(**values)
+    config = AppConfig(**values)
+    if "post_processing_approved_url" not in raw:
+        # Migrate once, even if the old connection was local and approved no URL.
+        if config.post_processing_provider == "openai":
+            config.post_processing_approved_url = config.post_processing_base_url
+        try:
+            save(config)
+        except OSError:
+            _log.warning("Could not persist the approval for the legacy AI Cleanup key")
+    return config
 
 
 def save(config: AppConfig) -> None:
@@ -89,3 +106,19 @@ def save(config: AppConfig) -> None:
     finally:
         if temp_path is not None and temp_path.exists():
             temp_path.unlink()
+
+
+def retire_key_accounts(
+    current: AppConfig, accounts: tuple[str, ...], *, cleared: tuple[str, ...] = ()
+) -> None:
+    """Keep removal retryable across crashes and independent of draft settings."""
+    config = load()
+    for account in accounts:
+        if account not in config.retired_key_accounts:
+            config.retired_key_accounts.append(account)
+    config.pending_key_deletions = [
+        name for name in config.pending_key_deletions if name not in accounts
+    ] + [name for name in accounts if name not in cleared]
+    save(config)
+    current.retired_key_accounts[:] = config.retired_key_accounts
+    current.pending_key_deletions[:] = config.pending_key_deletions

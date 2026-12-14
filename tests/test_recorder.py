@@ -32,6 +32,7 @@ def test_recording_finished_emitted(monkeypatch):
     assert arr.dtype == np.float32
     assert arr.ndim == 1
     assert len(arr) == 1024
+    assert recorder._chunks == []
 
 
 def test_safety_timer_calls_stop():

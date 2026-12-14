@@ -141,12 +141,14 @@ def test_model_download_worker_disables_progress_bars(tmp_path, monkeypatch):
         calls["disable"] += 1
 
     class FakeApi:
-        def list_repo_files(self, repo_id):  # type: ignore[no-untyped-def]
+        def list_repo_files(self, repo_id, *, token):  # type: ignore[no-untyped-def]
+            assert token is False
             calls["list"] += 1
             assert calls["disable"] >= 1, "progress bars must be disabled before listing"
             return ["config.json", "model.bin", "tokenizer.json"]
 
     def fake_hf_hub_download(**kwargs):  # type: ignore[no-untyped-def]
+        assert kwargs["token"] is False
         calls["hf_hub_download"] += 1
         assert calls["disable"] >= 1, "progress bars must be disabled before download"
         return str(Path(kwargs["local_dir"]) / kwargs["filename"])
@@ -191,10 +193,12 @@ def test_model_download_worker_falls_back_to_snapshot(tmp_path, monkeypatch):
     import huggingface_hub.utils as hf_utils
 
     class FailingApi:
-        def list_repo_files(self, repo_id):  # type: ignore[no-untyped-def]
+        def list_repo_files(self, repo_id, *, token):  # type: ignore[no-untyped-def]
+            assert token is False
             raise RuntimeError("offline")
 
     def fake_snapshot(**kwargs):  # type: ignore[no-untyped-def]
+        assert kwargs["token"] is False
         calls["snapshot"] += 1
         return str(kwargs["local_dir"])
 
@@ -214,6 +218,25 @@ def test_model_download_worker_falls_back_to_snapshot(tmp_path, monkeypatch):
     assert errors == []
     assert finished == [True]
     assert calls["snapshot"] == 1
+
+
+def test_hub_privacy_flags_are_set_before_hub_import(tmp_path, monkeypatch):
+    import subprocess
+
+    monkeypatch.setenv("HF_HOME", str(tmp_path))
+    monkeypatch.setenv("HF_TOKEN", "fake-local-token")
+    monkeypatch.setenv("HF_HUB_DISABLE_TELEMETRY", "0")
+    monkeypatch.setenv("HF_HUB_DISABLE_IMPLICIT_TOKEN", "0")
+    subprocess.run(
+        [
+            sys.executable, "-c",
+            "import spkup; from huggingface_hub import constants, utils; "
+            "assert constants.HF_HUB_DISABLE_TELEMETRY; "
+            "assert constants.HF_HUB_DISABLE_IMPLICIT_TOKEN; "
+            "assert 'authorization' not in utils.build_hf_headers()",
+        ],
+        check=True,
+    )
 
 
 # ---------- format_model_size ------------------------------------------------

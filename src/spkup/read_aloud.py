@@ -30,7 +30,8 @@ from PyQt6.QtCore import QObject, QThread, QTimer, pyqtSignal
 from spkup.accessibility import is_accessibility_trusted, request_accessibility_trust
 from spkup.config import AppConfig
 from spkup.hotkey import _MACOS_ANSI_VK, parse_hotkey
-from spkup.keychain import get_secret
+from spkup.keychain import api_key_accounts, get_first_secret, key_read_warning
+from spkup.post_processing import request_error
 from spkup.speech_text import normalize_pt_br
 
 _log = logging.getLogger(__name__)
@@ -68,6 +69,10 @@ _SPECIAL_VK = {
 _FLAG = {"shift": 1 << 17, "ctrl": 1 << 18, "alt": 1 << 19, "cmd": 1 << 20}
 _MODIFIER_MASK = sum(_FLAG.values())
 NO_SELECTION_MESSAGE = "Select some text first, then press the read-aloud shortcut."
+
+
+def elevenlabs_key_accounts(config: AppConfig) -> tuple[str, ...]:
+    return api_key_accounts(KEYRING_SERVICE, KEYRING_USERNAME, config.retired_key_accounts)
 
 
 def selected_text_via_accessibility() -> str:
@@ -141,8 +146,9 @@ class VoiceListWorker(QThread):
         try:
             self.loaded.emit(list_elevenlabs_voices(self._api_key))
         except Exception as exc:
-            _log.warning("Could not list ElevenLabs voices: %s", exc)
-            self.failed.emit(str(exc))
+            reason = request_error(exc)
+            _log.warning("Could not list ElevenLabs voices: %s", reason)
+            self.failed.emit(reason)
 
 
 def parse_key_combo(hotkey: str) -> tuple[int, int] | None:
@@ -249,8 +255,9 @@ class _SpeechWorker(QThread):
             except Exception as exc:
                 if self._stopped.is_set():
                     return
-                _log.warning("ElevenLabs read-aloud failed, using the system voice: %s", exc)
-                self.notice.emit(f"ElevenLabs failed ({exc}). Reading with the system voice.")
+                reason = request_error(exc)
+                _log.warning("ElevenLabs read-aloud failed, using the system voice: %s", reason)
+                self.notice.emit(f"ElevenLabs failed ({reason}). Reading with the system voice.")
         if not self._stopped.is_set():
             self._speak_system()
 
@@ -296,7 +303,7 @@ class _SpeechWorker(QThread):
                         chunk = response.read1(8192)
                 except Exception as exc:
                     if not self._stopped.is_set():
-                        _log.warning("ElevenLabs stream interrupted: %s", exc)
+                        _log.warning("ElevenLabs stream interrupted: %s", request_error(exc))
                 if self._stopped.is_set():
                     out.abort()
 
@@ -468,11 +475,13 @@ class ReadAloud(QObject):
         self._snapshot = []
 
     def _speak(self, text: str) -> None:
-        try:
-            api_key = get_secret(KEYRING_SERVICE, KEYRING_USERNAME)
-        except Exception as exc:
-            _log.warning("Could not read the ElevenLabs key from the keychain: %s", exc)
-            api_key = None
+        api_key = None
+        if not self.config.read_aloud_use_system_voice:
+            try:
+                api_key = get_first_secret(KEYRING_SERVICE, elevenlabs_key_accounts(self.config))
+            except Exception:
+                if reason := key_read_warning("ElevenLabs"):
+                    self.notice.emit(reason)
         self._worker = _SpeechWorker(text, api_key, self._started_at, self.config)
         self._worker.notice.connect(self.notice)
         self._worker.start()

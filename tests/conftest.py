@@ -1,3 +1,5 @@
+from contextlib import nullcontext
+
 import pytest
 
 
@@ -26,6 +28,12 @@ def _no_real_desktop_side_effects(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _temporary_config(monkeypatch, tmp_path):
+    monkeypatch.setattr("spkup.config.CONFIG_DIR", tmp_path)
+    monkeypatch.setattr("spkup.config.CONFIG_PATH", tmp_path / "config.json")
+
+
+@pytest.fixture(autouse=True)
 def _no_real_keychain(monkeypatch):
     """Never read or write the developer's real keychain; it can block on an access prompt."""
     import keyring
@@ -37,4 +45,10 @@ def _no_real_keychain(monkeypatch):
     import spkup.keychain
 
     monkeypatch.setattr(spkup.keychain, "_cache", {})
+    monkeypatch.setattr(spkup.keychain, "_read_warnings", set())
+    monkeypatch.setattr(spkup.keychain, "_unreadable", set())
+    monkeypatch.setattr(spkup.keychain, "_keychain_access", nullcontext)
     monkeypatch.setattr(spkup.keychain, "_macos_item_exists", lambda *_args: False)
+    monkeypatch.setattr(
+        spkup.keychain, "_macos_set_password", lambda *args: spkup.keychain.keyring.set_password(*args)
+    )

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import socket
 import threading
+import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest.mock import patch
 
@@ -14,6 +15,8 @@ from spkup.post_processing import (
     KEYRING_USERNAME,
     apply_replacements,
     build_system_prompt,
+    normalize_base_url,
+    pack_openai_key,
     post_process,
     warm_up,
 )
@@ -71,8 +74,9 @@ def test_system_prompt_omits_empty_sections() -> None:
 
 
 class _FakeServer:
-    def __init__(self, status: int = 200, body: bytes = b"", delay: float = 0) -> None:
+    def __init__(self, status: int = 200, body: bytes = b"", delay: float = 0, location="") -> None:
         self.requests: list[tuple[dict, dict]] = []
+        self.gets: list[dict] = []
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -84,8 +88,15 @@ class _FakeServer:
                 if delay:
                     threading.Event().wait(delay)
                 self.send_response(status)
+                if location:
+                    self.send_header("Location", location)
                 self.end_headers()
                 self.wfile.write(body)
+
+            def do_GET(self) -> None:  # noqa: N802
+                outer.gets.append(dict(self.headers))
+                self.send_response(200)
+                self.end_headers()
 
             def log_message(self, *args) -> None:
                 pass
@@ -118,6 +129,7 @@ def server_factory():
 
 
 def _config(base_url: str, **overrides) -> AppConfig:
+    overrides.setdefault("post_processing_approved_url", base_url)
     return AppConfig(
         post_processing_enabled=True,
         post_processing_base_url=base_url,
@@ -146,15 +158,33 @@ def test_local_success_sends_openai_compatible_request_without_auth(server_facto
     assert "temple base works" in body["messages"][1]["content"]
 
 
-def test_openai_provider_sends_bearer_key_from_keyring(server_factory) -> None:
+def test_only_on_device_requests_bypass_the_proxy(server_factory, monkeypatch) -> None:
+    local = server_factory(body=_reply("local"))
+    proxy = server_factory(body=_reply("remote"))
+    monkeypatch.setattr("urllib.request.proxy_bypass", lambda _: False)
+    monkeypatch.setattr(
+        "spkup.post_processing._opener",
+        urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy.base_url})),
+    )
+    config = _config(local.base_url)
+    warm_up(config)
+    assert post_process("private", config) == "local"
+    assert len(local.requests) == 2 and not proxy.requests
+    assert post_process("remote", _config("http://remote.example.invalid/v1")) == "remote"
+    assert len(proxy.requests) == 1
+
+
+def test_openai_provider_sends_legacy_bearer_key_to_approved_url(server_factory) -> None:
     server = server_factory(body=_reply("ok"))
 
     with patch("spkup.keychain.keyring") as kr:
-        kr.get_password.return_value = "sk-secret"
+        kr.get_password.side_effect = lambda _, account: (
+            "sk-secret" if account == KEYRING_USERNAME else None
+        )
         result = post_process("raw", _config(server.base_url, post_processing_provider="openai"))
 
     assert result == "ok"
-    kr.get_password.assert_called_once_with(KEYRING_SERVICE, KEYRING_USERNAME)
+    assert kr.get_password.call_args.args == (KEYRING_SERVICE, KEYRING_USERNAME)
     assert server.requests[0][0]["Authorization"] == "Bearer sk-secret"
 
 
@@ -210,16 +240,16 @@ def test_openai_without_key_falls_back_without_request(server_factory) -> None:
     assert server.requests == []
 
 
-def test_keyring_exception_falls_back_to_raw_text(caplog) -> None:
+def test_keyring_exception_falls_back_and_notifies_once(caplog) -> None:
+    reasons = []
     with patch("spkup.keychain.keyring") as kr:
         kr.get_password.side_effect = RuntimeError("keychain locked")
-        with caplog.at_level("WARNING", logger="spkup.post_processing"):
-            result = post_process(
-                "raw", _config("http://127.0.0.1:9/v1", post_processing_provider="openai")
-            )
+        config = _config("http://127.0.0.1:9/v1", post_processing_provider="openai")
+        for _ in range(2):
+            assert post_process("raw", config, reasons.append) == "raw"
 
-    assert result == "raw"
-    assert "keychain locked" in caplog.text
+    assert len(reasons) == 1 and "Enter it again" in reasons[0]
+    assert "keychain locked" not in caplog.text
 
 
 def test_api_key_never_logged(server_factory, caplog) -> None:
@@ -253,15 +283,101 @@ def test_reasoning_effort_sent_when_set_and_omitted_for_model_default(server_fac
     assert "reasoning_effort" not in server.requests[1][1]
 
 
-def test_on_error_gets_server_error_message(server_factory) -> None:
-    body = json.dumps({"error": {"message": "Unsupported parameter: 'reasoning_effort'"}})
+def test_service_error_body_is_excluded_from_logs_and_notice(server_factory, caplog) -> None:
+    body = json.dumps({"error": {"message": "private transcript and sk-secret"}})
     server = server_factory(status=400, body=body.encode())
     reasons: list[str] = []
 
     result = post_process("raw", _config(server.base_url), reasons.append)
 
     assert result == "raw"
-    assert reasons == ["HTTP 400: Unsupported parameter: 'reasoning_effort'"]
+    assert reasons == ["HTTP 400"]
+    assert "HTTP 400" in caplog.text
+    assert "private transcript" not in caplog.text and "sk-secret" not in caplog.text
+
+
+def test_new_url_cannot_read_legacy_key_or_send_text(server_factory) -> None:
+    server = server_factory(body=_reply("never"))
+    config = _config(
+        server.base_url, post_processing_provider="openai",
+        post_processing_approved_url="https://foundry.example.test/openai/v1",
+    )
+    with patch("spkup.keychain.keyring") as kr:
+        kr.get_password.side_effect = lambda _, account: (
+            "old-secret" if account == KEYRING_USERNAME else None
+        )
+        assert post_process("raw", config) == "raw"
+
+    assert server.requests == []
+    kr.get_password.assert_not_called()
+
+
+def test_replaced_credential_is_ineligible_for_previous_worker_config(
+    monkeypatch, server_factory
+) -> None:
+    monkeypatch.setattr("spkup.keychain.is_macos", lambda: False)
+    server = server_factory(body=_reply("never"))
+    config = _config(
+        server.base_url, post_processing_provider="openai",
+        post_processing_key_url=server.base_url,
+    )
+    with patch("spkup.keychain.keyring") as kr:
+        kr.get_password.return_value = pack_openai_key("https://new.example.test/v1", "new")
+        assert post_process("raw", config) == "raw"
+
+    kr.get_password.assert_called_once_with(KEYRING_SERVICE, KEYRING_USERNAME)
+    assert server.requests == []
+
+
+@pytest.mark.parametrize("v2", [RuntimeError("access denied"), pack_openai_key("https://other.test", "other")])
+def test_mac_reads_approved_legacy_key_when_v2_is_ineligible(monkeypatch, server_factory, v2) -> None:
+    monkeypatch.setattr("spkup.keychain.is_macos", lambda: True)
+    server = server_factory(body=_reply("ok"))
+    config = _config(
+        server.base_url, post_processing_provider="openai",
+        post_processing_key_url=server.base_url,
+    )
+    reasons = []
+    with patch("spkup.keychain.keyring") as kr:
+        kr.get_password.side_effect = [v2, "legacy"]
+        assert post_process("raw", config, reasons.append) == "ok"
+    assert [call.args[1] for call in kr.get_password.call_args_list] == [
+        "openai-api-key-v2", KEYRING_USERNAME,
+    ]
+    assert reasons == [] and server.requests[0][0]["Authorization"] == "Bearer legacy"
+
+
+def test_retired_legacy_credential_cannot_be_used_even_if_readable(server_factory) -> None:
+    server = server_factory(body=_reply("never"))
+    config = _config(
+        server.base_url, post_processing_provider="openai",
+        retired_key_accounts=[KEYRING_USERNAME],
+    )
+    with patch("spkup.keychain.keyring") as kr:
+        kr.get_password.return_value = "legacy"
+        assert post_process("raw", config) == "raw"
+        kr.get_password.assert_not_called()
+    assert server.requests == []
+
+
+def test_redirect_cannot_forward_key_or_text(server_factory) -> None:
+    other = server_factory(body=_reply("never"))
+    server = server_factory(status=302, location=other.base_url)
+    with patch("spkup.keychain.keyring") as kr:
+        kr.get_password.return_value = "secret"
+        config = _config(server.base_url, post_processing_provider="openai")
+        assert post_process("raw", config) == "raw"
+
+    assert server.requests[0][0]["Authorization"] == "Bearer secret"
+    assert other.requests == [] and other.gets == []
+
+
+def test_base_url_normalization_preserves_security_relevant_parts() -> None:
+    base = "https://foundry.example.test/openai/v1"
+    assert normalize_base_url(" HTTPS://FOUNDRY.EXAMPLE.TEST:443/openai/v1/ ") == base
+    assert normalize_base_url("https://foundry.example.test:8443/openai/v1") != base
+    assert normalize_base_url("http://foundry.example.test/openai/v1") != base
+    assert normalize_base_url("https://foundry.example.test/other/v1") != base
 
 
 def test_on_error_not_called_on_success(server_factory) -> None:

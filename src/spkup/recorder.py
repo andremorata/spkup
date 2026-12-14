@@ -110,6 +110,7 @@ class AudioRecorder(QObject):
         else:
             audio = np.array([], dtype=np.float32)
 
+        self._chunks.clear()
         self.recording_finished.emit(audio)
         _log.debug("Recording finished: %d samples", len(audio))
 
