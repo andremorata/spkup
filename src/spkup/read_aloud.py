@@ -32,6 +32,7 @@ from spkup.config import AppConfig
 from spkup.hotkey import _MACOS_ANSI_VK, parse_hotkey
 from spkup.keychain import api_key_accounts, get_first_secret, key_read_warning
 from spkup.post_processing import request_error
+from spkup.settings_workers import settings_workers
 from spkup.speech_text import normalize_pt_br
 
 _log = logging.getLogger(__name__)
@@ -391,7 +392,7 @@ class ReadAloud(QObject):
             NSEvent.removeMonitor_(self._monitor)
             self._monitor = None
         if self._worker is not None:
-            self._worker.wait(2000)
+            settings_workers().retain(self._worker)
 
     def _on_key_down(self, event) -> None:
         try:

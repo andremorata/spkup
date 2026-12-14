@@ -1,5 +1,6 @@
 import io
 import json
+import subprocess
 import sys
 import types
 import urllib.error
@@ -153,6 +154,55 @@ def test_elevenlabs_receives_text_rewritten_for_speech(monkeypatch, say_calls):
     _SpeechWorker("Veja a #261 de 11/12/2026.", "secret-key", started_at=0.0).run()
 
     assert seen["body"]["text"] == "Veja a 261 de 11 de dezembro de 2026."
+
+
+def test_quit_during_shortcut_speech_with_blocked_http_body():
+    script = r"""
+import http.client
+import os
+import socket
+import threading
+from unittest.mock import Mock
+from PySide6.QtCore import QObject, QTimer
+from PySide6.QtWidgets import QApplication
+from spkup import read_aloud
+from spkup.app import App
+
+reading = threading.Event()
+class Response(http.client.HTTPResponse):
+    def read1(self, size):
+        reading.set()
+        return super().read1(size)
+
+client, server = socket.socketpair()
+server.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\n")
+response = Response(client)
+response.begin()
+read_aloud.urllib.request.urlopen = lambda *a, **kw: response
+read_aloud.get_first_secret = lambda *a: "test"
+read_aloud.selected_text_via_accessibility = lambda: "sample"
+read_aloud._SpeechWorker._speak_system = lambda self: os._exit(88)
+
+app = App.__new__(App)
+QObject.__init__(app)
+app._app = QApplication([])
+app._recorder = Mock()
+app._playback_mute = Mock(restore_pending=False)
+app._read_aloud = read_aloud.ReadAloud("ctrl+shift+r")
+app._app.aboutToQuit.connect(app._cleanup)
+app._read_aloud.toggle()
+if not reading.wait(5):
+    os._exit(87)
+QTimer.singleShot(50, app._app.quit)
+code = app.run()
+# Catch the regression before Python destroys a running QThread and aborts.
+os._exit(89 if app._read_aloud.is_active() else code)
+"""
+    result = subprocess.run(
+        [sys.executable, "-W", "error", "-c", script], capture_output=True, text=True, timeout=12
+    )
+    assert result.returncode == 0, result.stderr
+    assert "QThread: Destroyed" not in result.stderr
 
 
 def test_toggle_reads_accessibility_selection_then_stops(monkeypatch):

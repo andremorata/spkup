@@ -1,4 +1,4 @@
-"""Keep closing Settings sessions' QThreads alive across dialog openings."""
+"""Retain Settings and read-aloud workers until they finish or the app exits."""
 
 from functools import cache
 
