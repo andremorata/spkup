@@ -152,9 +152,11 @@ the app with `codesign --force --sign - --options runtime`. Give the app the ent
 file. The hardened runtime only loads libraries of the app's own team, and an ad hoc signature has
 none. The published app must not have that exception.
 
-Result of the only run so far (2026-12-14, M5 Max, macOS 27.2.1): everything passed up to HTTPS, then
-macOS killed the app while `mlx_whisper` imported `numba`. The app no longer carries `numba`. VAD, MLX and
-the transcription have not run in a frozen app with the hardened runtime yet.
+Results on 2026-12-14 (M5 Max, macOS 27.2.1, whisper-tiny). In the first run macOS killed the app while
+`mlx_whisper` imported `numba`, so the app no longer carries it. The second run passed every check,
+transcription included, with 2 processes and 0.76 GB at most. The second process was the
+`resource_tracker` helper, which ended by itself. Still unproven: the microphone, and the check that all
+libraries belong to one team, which needs a Developer ID build.
 
 ---
 

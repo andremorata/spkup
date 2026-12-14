@@ -263,7 +263,7 @@ Version 0.7.1 and earlier refuse any signer other than their own, so users need 
 2. Update a 0.7.1 install to the bridge. Change the download button of the site, which looks for the old ZIP name.
 3. Create the five secrets.
 4. Make a proof build: run `release.yml` by hand (`gh workflow run release.yml -R andremorata/spkup`). It signs and notarizes the Mac ZIP and leaves it as a workflow artifact. It creates no tag and no release.
-5. Install the proof build and dictate one sentence. The hardened runtime can kill the app at that point, and no automated test reaches it.
+5. Install the proof build and dictate one sentence. No automated test records from the microphone.
 6. Publish the first notarized release.
 
 Between steps 3 and 6, any commit to `main` makes the nightly publish a notarized release early.
