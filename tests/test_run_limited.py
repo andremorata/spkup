@@ -158,7 +158,7 @@ def test_refuses_the_installed_app(limited) -> None:
         limited.run(["/Applications/spkup.app/Contents/MacOS/spkup"])
 
 
-@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGKILL])
+@pytest.mark.parametrize("signum", [signal.SIGTERM, getattr(signal, "SIGKILL", None)])  # no SIGKILL on Windows
 def test_command_ends_when_the_runner_is_killed(tmp_path, signum) -> None:
     """SIGTERM cleans up at once. After SIGKILL the alarm set before exec ends the command."""
     pid_file = tmp_path / "pid"
