@@ -1,5 +1,6 @@
 import dataclasses
 import json
+import logging
 import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -10,6 +11,8 @@ from spkup.platform_support import (
     default_model_size,
     user_config_dir,
 )
+
+_log = logging.getLogger(__name__)
 
 
 @dataclasses.dataclass
@@ -30,6 +33,7 @@ class AppConfig:
     post_processing_enabled: bool = False
     post_processing_provider: str = "local"
     post_processing_base_url: str = "http://localhost:11434/v1"
+    post_processing_approved_url: str = ""
     post_processing_model: str = "gemma4:e4b"
     post_processing_instructions: str = ""
     # "" sends nothing (model default); gemma4 and other thinking models are ~5x faster with "none".
@@ -41,6 +45,7 @@ class AppConfig:
     # Shown in Settings so the voice list is fetched only when the user opens the picker.
     read_aloud_elevenlabs_voice_name: str = "Fernanda"
     read_aloud_system_voice: str = "Luciana (Enhanced)"
+    read_aloud_use_system_voice: bool = False
     # 1.0 sends no speed, as before; ElevenLabs accepts 0.7 to 1.2.
     read_aloud_speed: float = 1.0
 
@@ -68,7 +73,15 @@ def load() -> AppConfig:
     filtered = {key: value for key, value in raw.items() if key in valid_keys}
     values = dataclasses.asdict(default_config())
     values.update(filtered)
-    return AppConfig(**values)
+    config = AppConfig(**values)
+    if "post_processing_approved_url" not in raw and config.post_processing_provider == "openai":
+        # The old account already served this address. Keep it without reading the key.
+        config.post_processing_approved_url = config.post_processing_base_url
+        try:
+            save(config)
+        except OSError:
+            _log.warning("Could not persist the approval for the legacy AI Cleanup key")
+    return config
 
 
 def save(config: AppConfig) -> None:

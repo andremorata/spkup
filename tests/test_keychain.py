@@ -1,12 +1,11 @@
-import sys
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 
 import spkup.keychain as keychain
 
-# Captured at import, before conftest stubs it for every test.
-_real_macos_item_exists = keychain._macos_item_exists
+_real_keychain_access = keychain._keychain_access
 
 
 def test_get_secret_reads_the_keychain_once(monkeypatch) -> None:
@@ -35,7 +34,7 @@ def test_set_secret_updates_the_cached_value(monkeypatch) -> None:
 
 def test_failed_read_is_not_cached(monkeypatch) -> None:
     kr = MagicMock()
-    kr.get_password.side_effect = [RuntimeError("prompt cancelled"), "value"]
+    kr.get_password.side_effect = [RuntimeError("access denied"), "value"]
     monkeypatch.setattr(keychain, "keyring", kr)
 
     with pytest.raises(RuntimeError):
@@ -54,6 +53,56 @@ def test_has_secret_on_macos_checks_existence_without_reading(monkeypatch) -> No
     kr.get_password.assert_not_called()
 
 
-@pytest.mark.skipif(sys.platform != "darwin", reason="Security framework is macOS-only")
-def test_macos_attribute_query_reports_a_missing_item() -> None:
-    assert _real_macos_item_exists("spkup-test-never-stored", "nobody") is False
+def test_delete_clears_cache_and_keeps_other_key(monkeypatch) -> None:
+    kr = MagicMock()
+    monkeypatch.setattr(keychain, "keyring", kr)
+    keychain.set_secret("svc", "deleted", "one")
+    keychain.set_secret("svc", "retained", "two")
+
+    keychain.delete_secret("svc", "deleted")
+
+    kr.delete_password.assert_called_once_with("svc", "deleted")
+    assert keychain.get_secret("svc", "deleted") is None
+    assert keychain.get_secret("svc", "retained") == "two"
+
+
+def test_failed_delete_leaves_cached_key_intact(monkeypatch) -> None:
+    kr = MagicMock()
+    kr.delete_password.side_effect = RuntimeError("access denied")
+    monkeypatch.setattr(keychain, "keyring", kr)
+    keychain.set_secret("svc", "user", "existing")
+
+    with pytest.raises(RuntimeError):
+        keychain.delete_secret("svc", "user")
+
+    assert keychain.get_secret("svc", "user") == "existing"
+
+
+def test_macos_disables_interaction_and_restores_it_after_read_failure(monkeypatch) -> None:
+    import sys
+    from keyring.backends import macOS
+
+    interaction = MagicMock(return_value=0)
+    def get_allowed(previous):
+        previous._obj.value = 1
+        return 0
+
+    api = SimpleNamespace(
+        _sec=SimpleNamespace(
+            SecKeychainGetUserInteractionAllowed=MagicMock(side_effect=get_allowed),
+            SecKeychainSetUserInteractionAllowed=interaction,
+        ),
+        Error=SimpleNamespace(raise_for_status=MagicMock()),
+    )
+    monkeypatch.setitem(sys.modules, "keyring.backends.macOS.api", api)
+    monkeypatch.setattr(macOS, "api", api, raising=False)
+    monkeypatch.setattr(keychain, "is_macos", lambda: True)
+    monkeypatch.setattr(keychain, "_keychain_access", _real_keychain_access)
+    kr = MagicMock()
+    kr.get_password.side_effect = RuntimeError("access denied")
+    monkeypatch.setattr(keychain, "keyring", kr)
+
+    with pytest.raises(RuntimeError):
+        keychain.get_secret("svc", "user")
+
+    assert [call.args for call in interaction.call_args_list] == [(False,), (1,)]

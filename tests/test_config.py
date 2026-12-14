@@ -231,4 +231,26 @@ def test_load_old_config_without_read_aloud_voice_fields(tmp_path, monkeypatch) 
     assert loaded.read_aloud_elevenlabs_voice_id == "KHmfNHtEjHhLK9eER20w"
     assert loaded.read_aloud_elevenlabs_voice_name == "Fernanda"
     assert loaded.read_aloud_system_voice == "Luciana (Enhanced)"
+    assert loaded.read_aloud_use_system_voice is False
     assert loaded.read_aloud_speed == 1.0
+
+
+def test_migrates_saved_azure_base_url_without_keychain_access(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    path = tmp_path / "config.json"
+    endpoint = "https://foundry.example.test/openai/v1"
+    path.write_text(json.dumps({
+        "post_processing_provider": "openai",
+        "post_processing_base_url": endpoint,
+    }))
+    get = Mock(side_effect=AssertionError("accessed Keychain during migration"))
+    monkeypatch.setattr("spkup.keychain.keyring.get_password", get)
+
+    assert load().post_processing_approved_url == endpoint
+    saved = json.loads(path.read_text())
+    assert saved["post_processing_approved_url"] == endpoint
+    saved["post_processing_base_url"] = "https://other.example.test/v1"
+    path.write_text(json.dumps(saved))
+    assert load().post_processing_approved_url == endpoint
+    get.assert_not_called()

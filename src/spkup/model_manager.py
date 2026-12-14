@@ -143,7 +143,7 @@ class _ModelDownloadWorker(QThread):
             # tqdm disabled the built-in progress bar is unavailable.
             try:
                 api = huggingface_hub.HfApi()
-                files = list(api.list_repo_files(repo_id=repo))
+                files = list(api.list_repo_files(repo_id=repo, token=False))
             except Exception:
                 files = []
 
@@ -152,6 +152,7 @@ class _ModelDownloadWorker(QThread):
                 huggingface_hub.snapshot_download(
                     repo_id=repo,
                     local_dir=str(target),
+                    token=False,
                 )
                 self.progress.emit(100)
                 self.finished.emit()
@@ -165,6 +166,7 @@ class _ModelDownloadWorker(QThread):
                     repo_id=repo,
                     filename=filename,
                     local_dir=str(target),
+                    token=False,
                 )
                 pct = 5 + int((idx / total) * 94)
                 if pct >= 100:

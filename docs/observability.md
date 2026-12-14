@@ -47,11 +47,11 @@ No APM, no distributed tracing, no metrics dashboards.
 | Recording started | DEBUG | `hotkey` |
 | Recording stopped, array shape | DEBUG | `recorder` |
 | Transcription started | INFO | `transcriber` |
-| Transcription finished, text preview | INFO | `transcriber` |
+| Transcription finished, character and word counts | INFO | `app`, `transcriber` |
 | Model loaded (first use), elapsed | INFO | `transcriber` |
 | CUDA OOM, falling back to CPU | WARNING | `transcriber` |
 | LLM post-processing completed, latency, provider, model | INFO | `post_processing` |
-| LLM post-processing failed (connection, HTTP status plus the server's error message, timeout, bad JSON, empty reply, missing key, keyring error), provider, model, reason; raw text used and a tray notification shows the reason | WARNING | `post_processing` |
+| LLM post-processing failed, provider, model, HTTP status or exception type; raw text used and a tray notification shows a short reason | WARNING | `post_processing` |
 | Read aloud started: seconds from shortcut to the first ElevenLabs audio (model, character count), or to the `say` launch | INFO | `read_aloud` |
 | Read aloud fell back to the system voice (HTTP status, timeout, offline) or the stream broke mid-way; selected text and the API key are never logged | WARNING | `read_aloud` |
 | Mic error | ERROR | `recorder` |
@@ -66,7 +66,7 @@ No APM, no distributed tracing, no metrics dashboards.
 Runtime errors surface to the user in two ways:
 
 1. **Tray balloon notification** — short human-readable message (e.g. "Microphone not found")
-2. **Log file** — full exception traceback for diagnosis
+2. **Log file** — diagnostic details. For AI requests this is limited to the HTTP status or exception type because remote errors can contain text or keys.
 
 The overlay transitions to `HIDDEN` on any error so it does not get stuck in TRANSCRIBING state.
 

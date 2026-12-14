@@ -427,7 +427,7 @@ def test_voice_list_worker_reports_failure(monkeypatch):
 
     worker.run()
 
-    assert loaded == [] and failures == ["HTTP Error 401: Unauthorized"]
+    assert loaded == [] and failures == ["HTTP 401"]
 
 
 def test_reading_uses_the_config_set_after_save(monkeypatch):
@@ -442,6 +442,39 @@ def test_reading_uses_the_config_set_after_save(monkeypatch):
     controller._speak("texto")
 
     assert workers[0][3].read_aloud_speed == 0.8
+
+
+def test_system_voice_preference_never_reads_elevenlabs_key(monkeypatch):
+    from unittest.mock import Mock
+
+    get = Mock(side_effect=AssertionError("The system voice requires no key"))
+    speech = Mock(return_value=_FakeWorker())
+    monkeypatch.setattr(read_aloud, "get_secret", get)
+    monkeypatch.setattr(read_aloud, "_SpeechWorker", speech)
+    controller = ReadAloud("ctrl+shift+r", AppConfig(read_aloud_use_system_voice=True))
+
+    controller._speak("texto")
+
+    get.assert_not_called()
+    assert speech.call_args.args[1] is None
+
+
+def test_denied_key_read_falls_back_and_notifies_once(monkeypatch):
+    from unittest.mock import Mock
+
+    get = Mock(side_effect=RuntimeError("private error"))
+    speech = Mock(return_value=_FakeWorker())
+    monkeypatch.setattr(read_aloud, "get_secret", get)
+    monkeypatch.setattr(read_aloud, "_SpeechWorker", speech)
+    controller = ReadAloud("ctrl+shift+r", AppConfig())
+    notices = []
+    controller.notice.connect(notices.append)
+
+    controller._speak("texto")
+    controller._speak("texto")
+
+    assert [call.args[1] for call in speech.call_args_list] == [None, None]
+    assert len(notices) == 1 and "Enter it again" in notices[0]
 
 
 class _FakeWorker:
