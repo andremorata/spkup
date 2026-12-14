@@ -6,9 +6,9 @@ import time
 from pathlib import Path
 from typing import cast
 
-from PyQt6.QtCore import Qt, QRectF, QTimer, QObject, QUrl, pyqtSignal
-from PyQt6.QtGui import QAction, QActionGroup, QColor, QCursor, QDesktopServices, QIcon, QPainter, QPixmap
-from PyQt6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
+from PySide6.QtCore import Qt, QRectF, QTimer, QObject, QUrl, Signal
+from PySide6.QtGui import QAction, QActionGroup, QColor, QCursor, QDesktopServices, QIcon, QPainter, QPixmap
+from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
 
 from spkup.accessibility import (
     focused_text_rect,
@@ -100,7 +100,7 @@ def _make_tray_icon(color: str | None = None) -> QIcon:
 
 
 class App(QObject):
-    _session_ready = pyqtSignal()
+    _session_ready = Signal()
 
     def __init__(self):
         super().__init__()

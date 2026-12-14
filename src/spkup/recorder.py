@@ -5,7 +5,7 @@ import math
 
 import numpy as np
 import sounddevice
-from PyQt6.QtCore import QObject, QTimer, pyqtSignal
+from PySide6.QtCore import QObject, QTimer, Signal
 
 _log = logging.getLogger(__name__)
 
@@ -24,8 +24,8 @@ def rms_to_level(rms: float) -> float:
 
 
 class AudioRecorder(QObject):
-    recording_finished = pyqtSignal(object)
-    recording_error = pyqtSignal(str)
+    recording_finished = Signal(object)
+    recording_error = Signal(str)
 
     def __init__(self, device=None, max_seconds=120):
         super().__init__()

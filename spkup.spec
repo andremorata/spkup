@@ -51,15 +51,13 @@ spkup_datas, spkup_binaries, spkup_hiddenimports = collect_all("spkup")
 fw_datas, fw_binaries, fw_hiddenimports = collect_all("faster_whisper")
 ct_datas, ct_binaries, ct_hiddenimports = collect_all("ctranslate2")
 hf_datas, hf_binaries, hf_hiddenimports = collect_all("huggingface_hub")
-av_datas, av_binaries, av_hiddenimports = collect_all("av")
 
-datas = spkup_datas + fw_datas + ct_datas + hf_datas + av_datas
+datas = spkup_datas + fw_datas + ct_datas + hf_datas
 binaries = (
     spkup_binaries
     + fw_binaries
     + ct_binaries
     + hf_binaries
-    + av_binaries
     + collect_nvidia_wheel_binaries()
 )
 hiddenimports = (
@@ -67,7 +65,7 @@ hiddenimports = (
     + fw_hiddenimports
     + ct_hiddenimports
     + hf_hiddenimports
-    + av_hiddenimports
+    + ["PySide6.support.deprecated"]
 )
 
 
@@ -77,10 +75,10 @@ a = Analysis(
     binaries=binaries,
     datas=datas,
     hiddenimports=hiddenimports,
-    hookspath=[],
+    hookspath=[str(project_root / "scripts" / "hooks")],
     hooksconfig={},
-    runtime_hooks=[],
-    excludes=[],
+    runtime_hooks=[str(project_root / "scripts" / "rthook_audio.py")],
+    excludes=["av", "PyQt6"],
     noarchive=False,
     optimize=0,
 )

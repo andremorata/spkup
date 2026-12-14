@@ -69,7 +69,9 @@ def test_the_check_notices_a_lost_protection(old, new) -> None:
 def test_specs_freeze_only_checked_entry_points() -> None:
     for spec in ROOT.glob("*.spec"):
         scripts = set(re.findall(r'"(\w+\.py)"', spec.read_text(encoding="utf-8")))
-        assert scripts <= {APP.name, SMOKE.name, "rthook_mlx.py", "rthook_numba.py"}, spec.name
+        assert scripts <= {
+            APP.name, SMOKE.name, "rthook_mlx.py", "rthook_numba.py", "rthook_audio.py"
+        }, spec.name
 
 
 def test_smoke_stops_before_any_check_when_unlimited_or_inside_itself(monkeypatch) -> None:

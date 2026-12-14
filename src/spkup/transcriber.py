@@ -6,7 +6,7 @@ import threading
 import time
 
 import numpy as np
-from PyQt6.QtCore import QObject, QThread, QTimer, pyqtSignal
+from PySide6.QtCore import QObject, QThread, QTimer, Signal
 
 from spkup.config import AppConfig
 from spkup.model_manager import ModelNotFoundError, is_downloaded, model_path
@@ -154,10 +154,10 @@ class _TranscriptionWorker(QThread):
     Uses mlx-whisper on Apple Silicon and faster-whisper everywhere else.
     """
 
-    finished = pyqtSignal(str)
-    error = pyqtSignal(str)
-    post_processing_started = pyqtSignal()
-    post_processing_failed = pyqtSignal(str)
+    result_ready = Signal(str)
+    error = Signal(str)
+    post_processing_started = Signal()
+    post_processing_failed = Signal(str)
 
     def __init__(
         self,
@@ -192,7 +192,7 @@ class _TranscriptionWorker(QThread):
                     text = post_process(
                         text, self._config, self.post_processing_failed.emit
                     )
-            self.finished.emit(apply_replacements(text, self._config.replacements))
+            self.result_ready.emit(apply_replacements(text, self._config.replacements))
         except Exception as exc:
             _log.error("Transcription error: %s", exc)
             self.error.emit(str(exc))
@@ -322,10 +322,10 @@ class Transcriber(QObject):
     running, subsequent calls to ``transcribe()`` are silently discarded.
     """
 
-    transcription_finished = pyqtSignal(str)
-    transcription_error = pyqtSignal(str)
-    post_processing_started = pyqtSignal()
-    post_processing_failed = pyqtSignal(str)
+    transcription_finished = Signal(str)
+    transcription_error = Signal(str)
+    post_processing_started = Signal()
+    post_processing_failed = Signal(str)
 
     def __init__(self, config: AppConfig) -> None:
         super().__init__()
@@ -498,7 +498,7 @@ class Transcriber(QObject):
         )
         self._worker = worker
         self._active_job_id = job_id
-        worker.finished.connect(worker._finished_slot)
+        worker.result_ready.connect(worker._finished_slot)
         worker.error.connect(worker._error_slot)
         worker.post_processing_started.connect(worker._post_processing_started_slot)
         worker.post_processing_failed.connect(worker._post_processing_failed_slot)
@@ -506,7 +506,7 @@ class Transcriber(QObject):
 
     def _disconnect_worker_signals(self, worker: _TranscriptionWorker) -> None:
         for signal, slot in (
-            (worker.finished, getattr(worker, "_finished_slot", None)),
+            (worker.result_ready, getattr(worker, "_finished_slot", None)),
             (worker.error, getattr(worker, "_error_slot", None)),
             (
                 worker.post_processing_started,
@@ -529,7 +529,7 @@ class Transcriber(QObject):
         if cleanup_slot is None:
             return
 
-        for signal in (worker.finished, worker.error):
+        for signal in (worker.result_ready, worker.error):
             try:
                 signal.disconnect(cleanup_slot)
             except (TypeError, RuntimeError):
@@ -545,7 +545,7 @@ class Transcriber(QObject):
                 lambda *_args, worker=worker: self._cleanup_detached_worker(worker)
             )
             worker._cleanup_slot = cleanup_slot
-            worker.finished.connect(cleanup_slot)
+            worker.result_ready.connect(cleanup_slot)
             worker.error.connect(cleanup_slot)
 
         self._detached_workers.add(worker)

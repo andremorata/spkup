@@ -38,16 +38,15 @@ spkup_datas, spkup_binaries, spkup_hiddenimports = collect_all("spkup")
 fw_datas, fw_binaries, fw_hiddenimports = collect_all("faster_whisper")
 ct_datas, ct_binaries, ct_hiddenimports = collect_all("ctranslate2")
 hf_datas, hf_binaries, hf_hiddenimports = collect_all("huggingface_hub")
-av_datas, av_binaries, av_hiddenimports = collect_all("av")
 mlx_datas, mlx_binaries, mlx_hiddenimports = collect_all("mlx")
 mw_datas, mw_binaries, mw_hiddenimports = collect_all("mlx_whisper")
 # scipy (pulled in by mlx_whisper.timing) imports its vendored array-api shims by
 # name at runtime, which PyInstaller's static analysis cannot see.
 scipy_hiddenimports = collect_submodules("scipy._external.array_api_compat")
 
-datas = spkup_datas + fw_datas + ct_datas + hf_datas + av_datas + mlx_datas + mw_datas
+datas = spkup_datas + fw_datas + ct_datas + hf_datas + mlx_datas + mw_datas
 binaries = (
-    spkup_binaries + fw_binaries + ct_binaries + hf_binaries + av_binaries
+    spkup_binaries + fw_binaries + ct_binaries + hf_binaries
     + mlx_binaries + mw_binaries
 )
 hiddenimports = (
@@ -55,7 +54,7 @@ hiddenimports = (
     + fw_hiddenimports
     + ct_hiddenimports
     + hf_hiddenimports
-    + av_hiddenimports
+    + ["PySide6.support.deprecated"]
     + mlx_hiddenimports
     + mw_hiddenimports
     + scipy_hiddenimports
@@ -67,13 +66,14 @@ a = Analysis(
     binaries=binaries,
     datas=datas,
     hiddenimports=hiddenimports,
-    hookspath=[],
+    hookspath=[str(project_root / "scripts" / "hooks")],
     hooksconfig={},
     runtime_hooks=[
+        str(project_root / "scripts" / "rthook_audio.py"),
         str(project_root / "scripts" / "rthook_mlx.py"),
         str(project_root / "scripts" / "rthook_numba.py"),
     ],
-    excludes=["torch", "numba", "llvmlite"],
+    excludes=["av", "PyQt6", "torch", "numba", "llvmlite"],
     noarchive=False,
     optimize=0,
 )
@@ -123,7 +123,7 @@ app = BUNDLE(
         "CFBundleDisplayName": "spkup",
         "CFBundleShortVersionString": __version__,
         "CFBundleVersion": __version__,
-        # The highest minimum among the bundled libraries (PyQt6). check_macos_minos.py enforces it.
+        # The highest minimum among the bundled libraries (Qt). check_macos_minos.py enforces it.
         "LSMinimumSystemVersion": "14.4",
         "LSUIElement": True,
         "NSMicrophoneUsageDescription": (

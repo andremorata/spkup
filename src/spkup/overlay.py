@@ -6,8 +6,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
 
-from PyQt6.QtCore import QPoint, QPointF, QRectF, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import (
+from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import (
     QColor,
     QCursor,
     QFont,
@@ -18,7 +18,7 @@ from PyQt6.QtGui import (
     QPainterPath,
     QPen,
 )
-from PyQt6.QtWidgets import QApplication, QWidget
+from PySide6.QtWidgets import QApplication, QWidget
 
 from spkup.platform_support import is_macos, ui_font_family
 
@@ -126,8 +126,8 @@ class OverlayWidget(QWidget):
     glyph and a short label. The capsule morphs between states and fades.
     """
 
-    cancel_requested = pyqtSignal()
-    finish_requested = pyqtSignal()
+    cancel_requested = Signal()
+    finish_requested = Signal()
 
     def __init__(
         self,

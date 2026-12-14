@@ -5,7 +5,7 @@ import types
 import urllib.error
 
 import pytest
-from PyQt6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication
 
 from spkup import read_aloud
 from spkup.config import AppConfig

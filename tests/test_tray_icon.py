@@ -1,7 +1,7 @@
 import sys
 from unittest.mock import patch
 
-from PyQt6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication
 
 from spkup import app as app_module
 

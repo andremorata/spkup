@@ -5,9 +5,9 @@ import html
 import time
 from typing import cast
 
-from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtGui import QColor, QFocusEvent, QKeyEvent, QPalette, QStandardItemModel
-from PyQt6.QtWidgets import (
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QColor, QFocusEvent, QKeyEvent, QPalette, QStandardItemModel
+from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDialog,
@@ -130,7 +130,7 @@ def _qt_key_to_str(key: int) -> str | None:
 class HotkeyEdit(QLineEdit):
     """Read-only line edit that captures a key combination on focus."""
 
-    hotkey_changed = pyqtSignal(str)
+    hotkey_changed = Signal(str)
 
     def __init__(self, initial: str = "", parent=None) -> None:
         super().__init__(parent)
@@ -287,7 +287,7 @@ class _Card(QFrame):
 class _LazyComboBox(QComboBox):
     """Combo box that says when its list is about to open, so items load on demand."""
 
-    about_to_show = pyqtSignal()
+    about_to_show = Signal()
 
     def showPopup(self) -> None:
         self.about_to_show.emit()
@@ -369,9 +369,9 @@ def _stylesheet(palette: QPalette) -> str:
 class SettingsDialog(QDialog):
     """Settings window: a sidebar of sections, each a page of grouped rows."""
 
-    settings_saved = pyqtSignal(object)  # AppConfig
-    check_updates_requested = pyqtSignal()
-    install_update_requested = pyqtSignal(object)  # UpdateInfo
+    settings_saved = Signal(object)  # AppConfig
+    check_updates_requested = Signal()
+    install_update_requested = Signal(object)  # UpdateInfo
 
     def __init__(self, config: AppConfig, first_run: bool = False, parent=None) -> None:
         super().__init__(parent)
@@ -1080,7 +1080,7 @@ class SettingsDialog(QDialog):
         self._progress_dlg.setMinimumDuration(0)
 
         self._download_worker = _ModelDownloadWorker(model_size)
-        self._download_worker.finished.connect(self._on_download_done)
+        self._download_worker.download_succeeded.connect(self._on_download_done)
         self._download_worker.error.connect(self._on_download_error)
         self._progress_dlg.canceled.connect(self._download_worker.terminate)
         self._download_worker.start()

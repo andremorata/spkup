@@ -10,8 +10,8 @@ from __future__ import annotations
 import sys
 from unittest.mock import MagicMock, patch
 
-from PyQt6.QtCore import QObject
-from PyQt6.QtWidgets import QApplication, QSystemTrayIcon
+from PySide6.QtCore import QObject
+from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
 from spkup.app import App, EMPTY_WARNING_THRESHOLD_S
 from spkup.config import AppConfig

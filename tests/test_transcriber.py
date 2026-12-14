@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import numpy as np
-from PyQt6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication
 
 from spkup.config import AppConfig
 from spkup.transcriber import (
@@ -340,7 +340,7 @@ def test_mlx_engine_receives_vocabulary_prompt(monkeypatch) -> None:
 def _run_worker_with(config: AppConfig, raw: str) -> list[str]:
     worker = _TranscriptionWorker(np.zeros(1600, dtype=np.float32), "tiny", "cpu", "int8", config)
     emitted: list[str] = []
-    worker.finished.connect(emitted.append)
+    worker.result_ready.connect(emitted.append)
     with patch.object(worker, "_run_transcription", return_value=raw):
         worker.run()
     return emitted
@@ -416,7 +416,7 @@ def test_worker_reports_post_processing_failure(monkeypatch) -> None:
     failures: list[str] = []
     emitted: list[str] = []
     worker.post_processing_failed.connect(failures.append)
-    worker.finished.connect(emitted.append)
+    worker.result_ready.connect(emitted.append)
 
     def fail(text, _config, on_error):
         on_error("HTTP 400: Unsupported parameter: 'reasoning_effort'")

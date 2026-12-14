@@ -3,8 +3,8 @@ from types import SimpleNamespace
 from unittest.mock import DEFAULT, patch
 
 import pytest
-from PyQt6.QtCore import QObject, pyqtSignal
-from PyQt6.QtWidgets import QApplication, QLabel, QMessageBox
+from PySide6.QtCore import QObject, Signal
+from PySide6.QtWidgets import QApplication, QLabel, QMessageBox
 
 from spkup.config import AppConfig, load, save
 from spkup.keychain import get_first_secret
@@ -502,8 +502,8 @@ def test_opening_settings_never_reads_a_secret(monkeypatch, dialog_factory) -> N
 
 
 class _FakeVoiceListWorker(QObject):
-    loaded = pyqtSignal(list)
-    failed = pyqtSignal(str)
+    loaded = Signal(list)
+    failed = Signal(str)
     started: list[str] = []
 
     def __init__(self, api_key: str) -> None:
@@ -521,8 +521,8 @@ class _FakeVoiceListWorker(QObject):
 
 
 class _FakeSpeechWorker(QObject):
-    notice = pyqtSignal(str)
-    finished = pyqtSignal()
+    notice = Signal(str)
+    finished = Signal()
     created: list[tuple] = []
 
     def __init__(self, *args) -> None:

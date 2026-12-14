@@ -8,8 +8,8 @@ The menu-bar/tray glyph is drawn at runtime by `_make_tray_icon` in app.py.
 """
 import struct, subprocess, sys
 from pathlib import Path
-from PyQt6.QtCore import QRectF, Qt, QPointF
-from PyQt6.QtGui import QColor, QGuiApplication, QImage, QLinearGradient, QPainter, QPainterPath, QRadialGradient, QBrush
+from PySide6.QtCore import QRectF, Qt, QPointF
+from PySide6.QtGui import QColor, QGuiApplication, QImage, QLinearGradient, QPainter, QPainterPath, QRadialGradient, QBrush
 
 app = QGuiApplication(sys.argv[:1])
 out = Path(sys.argv[1]); out.mkdir(parents=True, exist_ok=True)
@@ -59,7 +59,7 @@ subprocess.run(["iconutil", "-c", "icns", str(iconset), "-o", str(out / "spkup.i
 shutil.rmtree(iconset.parent)
 
 # ICO with PNG-encoded entries (valid since Windows Vista); Qt's writer stores one size only.
-from PyQt6.QtCore import QBuffer, QByteArray, QIODevice
+from PySide6.QtCore import QBuffer, QByteArray, QIODevice
 entries = []
 for n in (16, 24, 32, 48, 64, 128, 256):
     ba = QByteArray(); buf = QBuffer(ba); buf.open(QIODevice.OpenModeFlag.WriteOnly)

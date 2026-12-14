@@ -2,19 +2,40 @@
 
 spkup is MIT licensed. Its packages also carry the components below, each under its own license.
 
-Both release ZIPs include this folder as `third-party-licenses`, together with the license files
-that each bundled Python package ships. `scripts/third_party_licenses.py` collects them during the
-build, and the build fails when a bundled package or FFmpeg library has no license text.
+Both release ZIPs include `third-party-licenses` with these notices and license files from
+the bundled Python packages. The build omits historical notices for unused media decoders.
 
 The files here cover what the Python packages leave out: their native libraries, and packages
 published without a license file. Each file starts with the address it was copied from. Not every
-component is in every ZIP; for example Mesa, Intel oneDNN and the MinGW runtime are Windows only.
+component is in every ZIP. For example, Mesa and Intel oneDNN are Windows only.
 
-- PyQt6 is GPL v3 (text in its own package folder and in `GPL-3.0.txt`). Qt is LGPL v3. Qt lists
-  the code it embeds at <https://doc.qt.io/qt-6/licenses-used-in-qt.html>.
-- FFmpeg comes inside the `av` package, together with x264 and x265, which are GPL v2 or later.
+## Qt for Python
+
+spkup uses Qt, PySide6 Essentials and Shiboken6 6.12.1 from The Qt Company Ltd. and
+contributors under the GNU Lesser General Public License version 3. See `LGPL-3.0.txt`
+and `GPL-3.0.txt` (incorporated into the LGPL). The libraries are unmodified and
+dynamically linked. See also [third-party code in Qt](https://doc.qt.io/qt-6/licenses-used-in-qt.html).
+
+Download the corresponding source at no charge, including build scripts:
+
+- [Qt Base, including the platform and style plugins](https://download.qt.io/archive/qt/6.12/6.12.1/submodules/qtbase-everywhere-src-6.12.1.tar.xz)
+- [PySide and Shiboken](https://download.qt.io/official_releases/QtForPython/pyside6/PySide6-6.12.1-src/pyside-setup-everywhere-src-6.12.1.tar.xz)
+
+If a link stops working, [request the corresponding source from spkup](https://github.com/andremorata/spkup/issues/new).
+You may modify and replace these libraries and reverse engineer spkup to debug your changes.
+Use a copy of the extracted app and keep the same names and compatible interfaces.
+On Windows replace the shared libraries in `_internal/PySide6` and `_internal/shiboken6`.
+On macOS replace them under `spkup.app/Contents/Frameworks`, preserving symlinks.
+Changing signed code invalidates its signature. For a local copy you can re-sign with
+`codesign --force --deep --sign - spkup.app`. macOS may ask for permissions again.
+You can also run spkup from source with your own build of Qt for Python.
+
+## Other components
+
+- The PyInstaller bootloader uses its distribution exception (see `pyinstaller/COPYING.txt`).
+- [pynput](https://github.com/moses-palmer/pynput) uses the LGPL. Its text is in `pynput/`.
 - The NVIDIA CUDA and cuDNN libraries (Windows) are under the NVIDIA license in their package folders.
-- The GCC runtime libraries (Windows) are GPL v3 with the exception in `GCC-runtime-exception.txt`.
+- The GCC runtime in numerical libraries uses the exception in `GCC-runtime-exception.txt`.
 - The Microsoft Visual C++ runtime (Windows) is redistributed under the Visual Studio license terms.
 - `openai-whisper.txt` covers the tokenizer and filter files inside `mlx_whisper`, and
   `silero-vad.txt` the voice detection model inside `faster_whisper`.

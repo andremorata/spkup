@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtWidgets import (
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import (
     QApplication,
     QDialog,
     QHBoxLayout,
@@ -33,8 +33,8 @@ def _build_preview(text: str) -> str:
 class TranscriptionHistoryWindow(QDialog):
     """Session-scoped recent transcription history window."""
 
-    copy_requested = pyqtSignal(str)
-    delete_requested = pyqtSignal(str)
+    copy_requested = Signal(str)
+    delete_requested = Signal(str)
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)

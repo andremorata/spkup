@@ -16,8 +16,8 @@ from typing import cast
 from unittest.mock import MagicMock, patch
 
 import pytest
-from PyQt6.QtCore import QObject
-from PyQt6.QtWidgets import QApplication
+from PySide6.QtCore import QObject
+from PySide6.QtWidgets import QApplication
 
 from spkup.app import App
 from spkup.config import AppConfig

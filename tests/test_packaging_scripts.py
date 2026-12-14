@@ -142,6 +142,9 @@ def test_licenses_cover_bundled_packages_and_the_static_texts(monkeypatch, tmp_p
     assert "third-party-licenses/some-package/licenses_LICENSE.txt" in names
     assert "third-party-licenses/pyinstaller/COPYING.txt" in names
     assert "third-party-licenses/README.md" in names
+    assert "third-party-licenses/LGPL-3.0.txt" in names
+    assert "third-party-licenses/GPL-3.0.txt" in names
+    assert not any(name.endswith(("FFmpeg.txt", "x264.txt", "x265.txt")) for name in names)
     assert not any("not-bundled" in name for name in names)
 
 
@@ -150,11 +153,39 @@ def test_licenses_fail_the_build_when_a_text_is_missing(monkeypatch, tmp_path) -
         _licenses(monkeypatch, tmp_path, "pkg/code.so", "pkg/code.so")
 
 
+@pytest.mark.parametrize("license", ["GPL-3.0-only", "AGPL-3.0-or-later", "GNU General Public License"])
+def test_disallow_gpl_dependency_even_with_license_text(monkeypatch, tmp_path, license):
+    dist = _Distribution(tmp_path, "example", ["example.py", "dist-info/LICENSE"])
+    dist.metadata["License-Expression"] = license
+    monkeypatch.setattr(third_party_licenses, "distributions", lambda: [dist])
+    with pytest.raises(SystemExit, match="GPL license"):
+        third_party_licenses.license_entries([("example", str(tmp_path / "example.py"), "PYMODULE")])
+
+
 def test_licenses_fail_the_build_on_an_unknown_native_library(monkeypatch, tmp_path) -> None:
     library = "av/.dylibs/libnewcodec.1.dylib"
 
     with pytest.raises(SystemExit, match="libnewcodec"):
         _licenses(monkeypatch, tmp_path, library, library, "av.dist-info/LICENSE")
+
+
+def test_array_transcription_and_vad_import_without_pyav() -> None:
+    # Fresh interpreter so an earlier import cannot hide a dependency on the decoder.
+    subprocess.run(
+        [sys.executable, "-c", """
+import os, runpy, sys
+os.environ['SD_ENABLE_ASIO'] = '1'
+runpy.run_path(sys.argv[1])
+assert 'SD_ENABLE_ASIO' not in os.environ
+from faster_whisper import WhisperModel
+from faster_whisper.audio import pad_or_trim
+from faster_whisper.vad import collect_chunks, get_speech_timestamps
+import numpy as np
+assert not hasattr(sys.modules['av'], 'open')
+assert pad_or_trim(np.zeros(2), 4).shape == (4,)
+""", str(SCRIPTS / "rthook_audio.py")],
+        check=True, timeout=60,
+    )
 
 
 def test_hardened_runtime_exceptions_stay_at_the_two_the_app_needs() -> None:

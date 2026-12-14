@@ -78,6 +78,7 @@ CI covers the automated checks above:
 - Mocked behavior for config, hotkey parsing, recorder lifecycle, platform path management, model path management, clipboard integration, Windows and macOS autostart calls, playback-mute controller and app lifecycle rules, update asset selection, and transcription history rules
 - Regression tests for defects that can be reproduced without a live Qt desktop session, real audio devices, or GPU execution
 - Windows frozen-bundle packaging validation for critical CUDA/cuDNN DLLs via `python -m spkup.packaging_validation dist\spkup`
+- Both ZIPs undergo static checks for shared Qt libraries, native plugins, license texts and unexpected dependencies. Unit tests import faster-whisper and its VAD with the audio hook and no model. They also check that a failed download never signals success and a transcription result reaches the main thread exactly once.
 - macOS ARM64 CI packaging validation that asserts the runner and packaged executable are arm64 and that no binary needs a newer macOS than the app declares (`scripts/check_macos_minos.py`). CI never runs the frozen app
 
 For release preparation, these same tests remain the required automated baseline before cutting a version. A release candidate is not ready if `pytest` is failing locally, even if CI is green.

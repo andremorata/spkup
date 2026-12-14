@@ -1,8 +1,8 @@
 import sys
 
-from PyQt6.QtCore import Qt, QEvent
-from PyQt6.QtGui import QKeyEvent
-from PyQt6.QtWidgets import QApplication
+from PySide6.QtCore import Qt, QEvent
+from PySide6.QtGui import QKeyEvent
+from PySide6.QtWidgets import QApplication
 
 from spkup.settings_dialog import HotkeyEdit
 

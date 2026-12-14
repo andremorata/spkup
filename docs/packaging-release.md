@@ -64,7 +64,7 @@ The macOS ARM64 release artifact is additive and does not replace the Windows ba
 
 ### Minimum macOS
 
-The floor is 14.4, set by PyQt6 6.12: its binaries declare `minos 14.4`, and no other bundled binary asks for more. `LSMinimumSystemVersion` in `spkup-macos.spec` says so, and Finder refuses to open the app on an older macOS. `scripts/check_macos_minos.py` reads the `minos` of every binary in the bundle and fails the CI build when one needs a newer macOS than the app declares.
+The floor is 14.4. Qt 6.12 declares `minos 14.4`. `LSMinimumSystemVersion` in `spkup-macos.spec` says so, and Finder refuses to open the app on an older macOS. `scripts/check_macos_minos.py` reads the `minos` of every binary in the bundle and fails the CI build when one needs a newer macOS than the app declares.
 
 The app carries two builds of the same MLX version. The macOS 14 one runs everywhere. The macOS 26 one also uses the neural accelerators of the M5 GPU. `scripts/rthook_mlx.py` is the only place that chooses: macOS 26.2 or later gets the fast one, and if it does not load, the app uses the other and logs a warning. Measured on an M5 Max with `large-v3-turbo`, the macOS 14 build takes 0.39 s instead of 0.18 s for a 4 s phrase, with the same text. The second build adds about 45 MB to the ZIP.
 
@@ -75,6 +75,16 @@ M1 to M4, and a Mac running macOS 14 or 15, have not been tested.
 ### Third-party licenses
 
 Both ZIPs carry the license texts of the bundled components in `third-party-licenses/`. On macOS it is inside `spkup.app/Contents/Resources`, on Windows inside `_internal`. `scripts/third_party_licenses.py` takes them from the installed packages, plus the texts in `third_party_licenses/` for what ships none. A component without a text fails the build.
+
+Keep PySide6-Essentials pinned to the version in [the source notices](../third_party_licenses/README.md).
+When updating it, check the source archives and keep them available for recipients of each release.
+The QtGui hook keeps the native platform plugin. PNG support is built in. The sounddevice hook
+keeps only the target's default PortAudio library, so the Windows package ignores `SD_ENABLE_ASIO`.
+The audio runtime hook satisfies faster-whisper's import of `av` without bundling a file decoder.
+
+CI, nightly and release run `python -m spkup.packaging_validation path/to/archive.zip` before upload.
+Review licensing and notices before admitting a new library or plugin. This check uses package
+metadata and filenames and cannot identify every piece of code statically linked into a library.
 
 The bundled OpenSSL looks for CA certificates under the build machine's Python install (`/Library/Frameworks/Python.framework/.../etc/openssl` on the CI runner, `/opt/homebrew/etc/openssl@3` on a Homebrew build). Users' Macs usually have neither, so the frozen macOS app sets `SSL_CERT_FILE` to the bundled `certifi` CA file at startup (`__main__._use_bundled_ca_certificates`). A local Homebrew build can hide this problem, so test HTTPS (the update check) with the CI ZIP.
 

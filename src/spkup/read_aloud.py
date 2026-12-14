@@ -25,7 +25,7 @@ import time
 import urllib.parse
 import urllib.request
 
-from PyQt6.QtCore import QObject, QThread, QTimer, pyqtSignal
+from PySide6.QtCore import QObject, QThread, QTimer, Signal
 
 from spkup.accessibility import is_accessibility_trusted, request_accessibility_trust
 from spkup.config import AppConfig
@@ -135,8 +135,8 @@ def list_elevenlabs_voices(api_key: str) -> list[tuple[str, str]]:
 class VoiceListWorker(QThread):
     """Fetches the ElevenLabs voice list off the Qt main thread."""
 
-    loaded = pyqtSignal(list)  # [(voice_id, name)]
-    failed = pyqtSignal(str)
+    loaded = Signal(list)  # [(voice_id, name)]
+    failed = Signal(str)
 
     def __init__(self, api_key: str) -> None:
         super().__init__()
@@ -221,7 +221,7 @@ def _restore_pasteboard(pasteboard, snapshot: list[dict]) -> None:
 
 
 class _SpeechWorker(QThread):
-    notice = pyqtSignal(str)
+    notice = Signal(str)
 
     def __init__(
         self, text: str, api_key: str | None, started_at: float, config: AppConfig | None = None
@@ -331,7 +331,7 @@ class _SpeechWorker(QThread):
 class ReadAloud(QObject):
     """Toggle reading the current selection aloud. Lives on the Qt main thread."""
 
-    notice = pyqtSignal(str)
+    notice = Signal(str)
 
     def __init__(self, hotkey: str, config: AppConfig | None = None) -> None:
         super().__init__()

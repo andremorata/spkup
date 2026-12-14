@@ -105,4 +105,4 @@ Useful filters:
 
 ## Unhandled exceptions
 
-`__main__._bootstrap` replaces `sys.excepthook`, so an exception that escapes a Qt slot is logged as CRITICAL `Unhandled exception` with the traceback instead of PyQt6 calling `qFatal()` and aborting the app. The app keeps running; check the log for the traceback.
+`__main__._bootstrap` replaces `sys.excepthook` so that exceptions escaping Qt slots appear in the log as CRITICAL `Unhandled exception` with the traceback.

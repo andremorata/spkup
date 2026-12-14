@@ -2,8 +2,8 @@ import sys
 from unittest.mock import MagicMock
 
 import pytest
-from PyQt6.QtCore import QObject
-from PyQt6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtCore import QObject
+from PySide6.QtWidgets import QApplication, QMessageBox
 
 from spkup.app import App
 from spkup.config import AppConfig

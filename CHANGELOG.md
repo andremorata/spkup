@@ -6,6 +6,9 @@ and the source `__version__`.
 
 ## [Unreleased]
 
+### Changed
+- Both ZIPs now use PySide6 Essentials and omit PyAV, FFmpeg and the x264 and x265 video encoders.
+
 ## [0.9.0] — 2026-12-14
 
 ### Added

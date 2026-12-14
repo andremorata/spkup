@@ -47,6 +47,11 @@ Download the latest archive for your platform from [GitHub Releases](https://git
 
 On first launch, **Settings → Transcription** opens so you can download a Whisper model before dictating.
 
+spkup is MIT licensed. The ZIPs use shared Qt, PySide6 Essentials and Shiboken6 libraries under LGPLv3.
+See [third-party notices and corresponding sources](third_party_licenses/README.md) or open
+`third-party-licenses` in `_internal` on Windows or `spkup.app/Contents/Resources` on macOS.
+Dictation uses in-memory audio. The ZIPs omit PyAV and FFmpeg, though pip installs PyAV for faster-whisper in development.
+
 ### Run from source
 
 **Windows:**

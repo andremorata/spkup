@@ -146,6 +146,8 @@ jobs:
           }
 
           Compress-Archive -Path $dstBundle -DestinationPath $archivePath -CompressionLevel Optimal
+          python -m spkup.packaging_validation $archivePath
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not (Test-Path $archivePath)) {
             throw "Expected release archive at $archivePath"
           }
@@ -216,6 +218,7 @@ jobs:
         run: |
           set -euo pipefail
           name="$(scripts/package-macos.sh "${{ needs.prepare-nightly.outputs.version }}")"
+          python -m spkup.packaging_validation "dist/$name"
           echo "archive_name=$name" >> "$GITHUB_OUTPUT"
 
       - name: Upload macOS nightly artifact
