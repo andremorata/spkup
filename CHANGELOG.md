@@ -6,9 +6,11 @@ and the source `__version__`.
 
 ## [Unreleased]
 
+## [0.8.0] — 2026-12-14
+
 ### Added
 - macOS: spkup now runs on macOS 14.4 or later. The app says so to Finder, and the build fails if a bundled library needs a newer version. Newer Macs keep the faster MLX build.
-- macOS: the updater accepts the Apple Developer ID builds that come next. If it meets a signature it does not know, it explains why and offers the download page instead of failing.
+- macOS: the updater accepts the Apple Developer ID builds that come next. Versions 0.7.1 and earlier do not, so they update to this version first. If the updater meets a signature it does not know, it explains why and offers the download page instead of failing.
 - Both ZIPs include the license texts of the bundled third-party components.
 
 ### Changed
