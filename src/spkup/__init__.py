@@ -2,7 +2,7 @@
 
 import os
 
-__version__ = "0.7.1"
+__version__ = "0.8.0"
 
 # The Hub reads these flags at import, including when loaded by an inference engine.
 os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"

@@ -252,7 +252,7 @@ On macOS, new entries use the fixed accounts `openai-api-key-v2` and `elevenlabs
 
 Confirmed removal disables both macOS accounts immediately in the running configuration and on disk, even if the user cancels Settings or changes microphones afterward. For each entry macOS refuses to delete, spkup attempts to overwrite the value with `spkup:removed` and checks the result by reading it back without interaction. This marker is never used as a credential. Settings names each remaining entry for manual removal in Keychain Access and warns that the key might remain if verification failed. Only a verified new key reactivates the `-v2` account across restarts.
 
-Windows keeps the existing credential account. Saving a new or reused key replaces its value with the key and Base URL together and clears the legacy approval. A downgrade to 0.7.1 then requires re-entering the key.
+Windows keeps the existing credential account. Saving a new or reused key replaces its value with the key and Base URL together and clears the legacy approval. Versions through 0.8.0 expect only the key, so users who downgrade after this change must enter it again.
 
 The recorder releases its chunks once it hands off the combined audio array. The transcriber releases its retry copy after success or cancellation and retains it after a failed transcription for **Retry last transcription**.
 
