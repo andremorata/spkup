@@ -1,10 +1,10 @@
 # spkup
 
-Push-to-talk speech-to-text for **Windows 11 x64** and **Apple Silicon macOS**, plus Read Aloud text-to-speech on macOS. Hold a global hotkey (or single-click the tray/menu-bar icon), speak, release or click again — transcribed text lands in your clipboard, and on macOS it is pasted directly at your cursor. Core transcription runs locally on your GPU with no cloud or API key required.
+Push-to-talk speech-to-text for **Windows 11 x64** and **Apple Silicon macOS**, plus Read Aloud text-to-speech on macOS. Hold a global hotkey, speak and release — transcribed text lands in your clipboard, and on macOS it is pasted directly at your cursor. Core transcription runs locally on your GPU with no cloud or API key required.
 
 ## Highlights
 
-- **Zero-friction capture**: global hotkey (`Ctrl+Shift+Space` by default, configurable) supporting both hold-to-record and quick-tap toggle, plus single left-click on the tray/menu-bar icon.
+- **Zero-friction capture**: global hotkey (`Ctrl+Shift+Space` by default, configurable) supporting both hold-to-record and quick-tap toggle, plus a tray click on Windows or a menu command on macOS.
 - **Local GPU Whisper inference**: [faster-whisper](https://github.com/SYSTRAN/faster-whisper) with bundled NVIDIA CUDA/cuDNN on Windows, and [mlx-whisper](https://github.com/ml-explore/mlx-examples/tree/main/whisper) with Silero VAD on the Apple Silicon GPU. Audio stays in memory and is never written to disk.
 - **Multilingual auto-detect**: handles mixed Portuguese + English dictation automatically (`language=None`).
 - **Fast response**: Whisper (and any local LLM) warm up in the background while you speak, and dictations under 15 words skip LLM cleanup. About 0.2 s from release to text for a short phrase and 1.7 s for 30 s of speech with AI Cleanup on (M5 Max, `medium`, `gemma4:e4b`).
@@ -28,7 +28,7 @@ Push-to-talk speech-to-text for **Windows 11 x64** and **Apple Silicon macOS**, 
 | **Recording overlay** | Click-through pill at configured screen position | Floats above text cursor (fallback to screen position); hover reveals elapsed time, cancel (`×`), and finish (`✓`); `Esc`/`Return` intercepted while dictating (requires Accessibility) |
 | **Mute playback while recording** | Mutes default output endpoint during capture | Pauses playing Apple Music / Spotify track (resumes same track if still paused) and mutes default output; browsers/other apps are muted only |
 | **Read Aloud (text-to-speech)** | Not available | Supported (`ctrl+shift+r`, ElevenLabs streaming or macOS system voices) |
-| **Tray / menu-bar icon** | Left-click toggles recording; right-click opens menu | Left-click toggles recording; right-click opens menu |
+| **Tray / menu-bar icon** | Left-click toggles recording and right-click opens the menu | Either click opens the menu. Choose **Start dictation** or **Stop dictation** |
 | **Start on login** | `Settings → General` or tray menu (Registry Run key; packaged or source) | `Settings → General` or menu-bar menu (`Login Items`; packaged `spkup.app` only) |
 | **In-app updates** | Confirm-before-apply ZIP download, SHA-256 verification, restart (packaged builds) | Confirm-before-apply ZIP download, SHA-256 & signature verification, atomic swap with rollback (packaged builds in a writable folder) |
 | **API key storage** | Windows Credential Manager | macOS Keychain (attribute-only check on Settings open; no password prompt until first use) |
@@ -102,7 +102,7 @@ Both scripts create `.venv` if needed, build with PyInstaller, quit a running `s
 macOS gates several features behind Privacy & Security grants:
 
 - **Microphone**: required for recording.
-- **Input Monitoring** (`System Settings → Privacy & Security → Input Monitoring`): required for the global push-to-talk hotkey. On first launch, spkup detects a missing grant, triggers the native macOS prompt (which adds spkup to the list), and adds a **Grant Input Monitoring permission…** action to the menu-bar menu. Grant it and restart spkup for the hotkey to fire; until then you can still record by left-clicking the menu-bar icon. When running from source (`python -m spkup`), macOS checks the grant of the terminal app that launched it rather than Python.
+- **Input Monitoring** (`System Settings → Privacy & Security → Input Monitoring`): required for the global push-to-talk hotkey. On first launch, spkup detects a missing grant, triggers the native macOS prompt (which adds spkup to the list), and adds a **Grant Input Monitoring permission…** action to the menu-bar menu. Grant it and restart spkup for the hotkey to fire. You can always choose **Start dictation** from the menu bar without this permission. When running from source (`python -m spkup`), macOS checks the grant of the terminal app that launched it rather than Python.
 - **Accessibility** (`System Settings → Privacy & Security → Accessibility`): required for auto-paste (`Cmd+V`), floating the overlay above the text cursor, intercepting `Esc`/`Return` during dictation, and **Read Aloud**. Without it, dictation still copies to the clipboard and the overlay uses your configured screen position.
 
 macOS ties these permissions to the app's code signature. Release builds keep your grants across updates, with one exception: the first notarized version is signed with a new identity, so macOS asks for them again. Local ad hoc builds lose them on every rebuild (see [docs/packaging-release.md §7](docs/packaging-release.md#7-macos-signing-and-notarization)).
@@ -114,15 +114,16 @@ macOS ties these permissions to the app's code signature. Release builds keep yo
 - **Start / stop recording**:
   - **Hold-to-record**: hold your hotkey (default `Ctrl+Shift+Space`) while speaking, then release.
   - **Quick-tap toggle**: tap the hotkey briefly (< 0.3 s) to start recording, and press it again to stop.
-  - **Tray / menu-bar toggle**: single left-click the icon to start or stop recording (right-click opens the menu).
+  - On Windows, left-click the tray icon to start or stop recording. On macOS, click the menu-bar icon with either button and choose **Start dictation** or **Stop dictation**.
   - Changing the push-to-talk hotkey in **Settings → General** takes effect immediately on Windows and after restarting spkup on macOS.
 - **Cancel or finish**:
   - While recording on macOS (with Accessibility), press `Esc` or click `×` on the hovered overlay to discard without transcribing, or press `Return` (`↵`), click `✓`, or press your hotkey to finish.
-  - While transcribing (both platforms), pressing the hotkey or left-clicking the tray icon cancels the active transcription.
+  - To cancel a transcription in progress, press the hotkey, left-click the Windows tray icon or choose **Cancel transcription** in the Mac menu.
 - **Safety cutoff & recovery**:
   - Recording stops automatically at the safety limit (120 s by default), with a countdown displayed in the overlay during the last 10 seconds.
   - Recordings of 5 seconds or more that yield no speech trigger a microphone warning without overwriting your clipboard.
   - If a transcription errors or times out (300 s watchdog, with automatic CUDA → CPU fallback on Windows), use **Retry last transcription** in the tray menu.
+- **Mac windows** — While **Settings** or **Recent transcriptions** is open, use the Dock or `Cmd+Tab` to switch back to spkup. You can copy a key in another app and paste it into Settings with `Cmd+V`. Closing the last window leaves spkup running in the menu bar. `Cmd+Q` quits the app.
 - **Models & memory** (**Settings → Transcription**):
   - Choose from `tiny`, `base`, `small`, `medium`, `large-v2`, `large-v3`, and `large-v3-turbo`, with approximate sizes shown and Download / Delete controls.
   - Optionally unload the model from memory after inactivity (`Never`, or `5`–`240` minutes).

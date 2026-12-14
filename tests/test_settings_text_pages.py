@@ -14,6 +14,7 @@ from spkup.keychain import get_first_secret
 from spkup.post_processing import KEYRING_SERVICE, KEYRING_USERNAME, get_openai_key, pack_openai_key
 from spkup.read_aloud import VoiceListWorker, _SpeechWorker, elevenlabs_key_accounts
 from spkup.settings_dialog import SettingsDialog, parse_replacements
+from spkup.transcription_history_window import TranscriptionHistoryWindow
 
 _qapp: QApplication = QApplication.instance() or QApplication(sys.argv[:1])  # type: ignore[assignment]
 
@@ -41,11 +42,15 @@ def test_settings_close_clears_keys_and_releases_widgets(
     monkeypatch, dialog_factory, mac, save_changes
 ) -> None:
     monkeypatch.setattr("spkup.settings_dialog.is_macos", lambda: mac)
+    monkeypatch.setattr("spkup.app.is_macos", lambda: mac)
+    monkeypatch.setattr("spkup.app._set_dock_visible", lambda visible: None)
     monkeypatch.setattr("spkup.settings_dialog.uses_mlx_engine", lambda: mac)
     monkeypatch.setattr("spkup.settings_dialog.autostart_available", lambda: False)
     app = App.__new__(App)
     QObject.__init__(app)
     app._config = AppConfig(post_processing_provider="openai")
+    app._settings_dialog = None
+    app._transcription_history_window = Mock()
     app._update_status = (None, "Not checked yet")
     saved = []
     app._on_settings_saved = saved.append
@@ -76,8 +81,12 @@ def test_settings_close_clears_keys_and_releases_widgets(
             dialog.reject()
         remaining.extend(bool(field.text()) for field in fields)
 
-    monkeypatch.setattr(SettingsDialog, "exec", close_dialog)
-    app._exec_settings_dialog(first_run=False)
+    if not mac:
+        monkeypatch.setattr(SettingsDialog, "exec", close_dialog)
+    app._on_settings()
+    if mac:
+        close_dialog(app._settings_dialog)
+    assert app._settings_dialog is None
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     gc.collect()
     assert len(saved) == int(save_changes)
@@ -86,6 +95,139 @@ def test_settings_close_clears_keys_and_releases_widgets(
     if mac:
         assert preview._stopped.is_set()
         voices.requestInterruption.assert_called_once_with()
+
+
+@pytest.fixture
+def mac_app(monkeypatch, dialog_factory):
+    monkeypatch.setattr("spkup.settings_dialog.is_macos", lambda: True)
+    monkeypatch.setattr("spkup.app.is_macos", lambda: True)
+    monkeypatch.setattr("spkup.app._set_dock_visible", Mock())
+    monkeypatch.setattr("spkup.app.is_downloaded", lambda _: True)
+    monkeypatch.setattr("spkup.app.QSystemTrayIcon.supportsMessages", lambda: False)
+    monkeypatch.setattr("spkup.settings_dialog.is_autostart_enabled", lambda: False)
+    app = App.__new__(App)
+    QObject.__init__(app)
+    app._config = AppConfig()
+    app._settings_dialog = app._read_aloud = None
+    app._transcription_history_window = TranscriptionHistoryWindow()
+    app._transcription_history_window.finished.connect(app._sync_dock)
+    app._transcription_history = Mock()
+    app._transcription_history.list_entries.return_value = []
+    app._transcriber = Mock()
+    app._transcribing_active = False
+    app._listener = Mock()
+    app._listener_active = False
+    app._recorder = Mock()
+    app._playback_mute = Mock()
+    app._update_status = (None, "Not checked yet")
+    app._update_check_worker = app._update_download_worker = None
+    yield app
+    if app._settings_dialog:
+        app._settings_dialog.reject()
+    app._transcription_history_window.close()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+def test_mac_windows_share_dock_and_keep_unsaved_text(mac_app):
+    from spkup.app import _set_dock_visible
+
+    app = mac_app
+    app._show_first_run_settings()
+    dialog = app._settings_dialog
+    assert not dialog.isModal() and dialog._sidebar.currentRow() == 1
+    dialog._api_key_edit.setText("draft")
+    dialog.showMinimized()
+    app._on_settings()
+    assert app._settings_dialog is dialog and not dialog.isMinimized()
+    assert dialog._api_key_edit.text() == "draft"
+    app._show_transcription_history()
+    dialog.close()
+    assert not dialog._api_key_edit.text()
+    assert app._settings_dialog is None
+    _set_dock_visible.assert_called_with(True)
+    app._transcription_history_window.close()
+    _set_dock_visible.assert_called_with(False)
+    app._on_settings()
+    assert app._settings_dialog is not dialog
+    app._settings_dialog._on_save()
+    app._listener.start.assert_called_once()
+    _set_dock_visible.assert_called_with(False)
+
+
+def test_menu_changes_survive_save_while_transcribing(monkeypatch, mac_app):
+    app = mac_app
+    app._autostart_action = Mock()
+    enabled = []
+    for module in ("spkup.app", "spkup.settings_dialog"):
+        monkeypatch.setattr(module + ".is_autostart_enabled", lambda: bool(enabled))
+    monkeypatch.setattr("spkup.app.enable_autostart", lambda: enabled.append(True))
+    monkeypatch.setattr("spkup.settings_dialog.autostart_available", lambda: True)
+    monkeypatch.setattr("spkup.settings_dialog.disable_autostart", enabled.clear)
+    monkeypatch.setattr("spkup.app.resolve_device", lambda _: 1)
+    app._on_settings()
+    dialog = app._settings_dialog
+    mic = {"name": "New USB mic", "hostapi": "Core Audio"}
+    app._on_mic_selected(mic)
+    app._on_autostart_toggled(True)
+    assert dialog._mic_combo.currentData() == mic
+    assert dialog._autostart_checkbox.isChecked()
+    worker_owner = app._transcriber
+    app._transcribing_active = True
+    dialog._config.model_size = "tiny"
+    dialog._on_save()
+    assert enabled and app._config.input_device == mic
+    assert app._transcriber is worker_owner and app._transcribing_active
+    worker_owner.update_config.assert_called_once_with(app._config)
+    worker_owner.clear_retry_state.assert_not_called()
+
+
+def test_changing_model_while_idle_clears_old_retry(mac_app):
+    mac_app._on_settings()
+    dialog = mac_app._settings_dialog
+    dialog._config.model_size = "tiny"
+    dialog._on_save()
+    mac_app._transcriber.clear_retry_state.assert_called_once()
+
+
+def test_quit_rejects_settings_and_retains_running_update(monkeypatch, mac_app):
+    app = mac_app
+    owner = Mock()
+    monkeypatch.setattr("spkup.app.settings_workers", lambda: owner)
+    app._update_check_worker = Mock()
+    app._on_settings()
+    dialog = app._settings_dialog
+    dialog._elevenlabs_key_edit.setText("draft")
+    app._cleanup()
+    assert app._settings_dialog is None and not dialog._elevenlabs_key_edit.text()
+    owner.retain.assert_called_once_with(app._update_check_worker)
+
+
+def test_staged_update_closes_the_open_draft_before_quitting(monkeypatch, mac_app):
+    quit_app = Mock()
+    monkeypatch.setattr(QApplication, "quit", quit_app)
+    monkeypatch.setattr(QMessageBox, "information", Mock())
+    monkeypatch.setattr("spkup.app.launch_staged_update", Mock())
+    mac_app._on_settings()
+    dialog = mac_app._settings_dialog
+    dialog._api_key_edit.setText("draft")
+    mac_app._on_update_download_finished(Mock(), "staged")
+    assert mac_app._settings_dialog is None and not dialog._api_key_edit.text()
+    quit_app.assert_called_once()
+
+
+def test_quit_unwinds_model_download(monkeypatch, mac_app):
+    from PySide6.QtCore import QTimer
+
+    worker = Mock()
+    worker.isRunning.return_value = False
+    monkeypatch.setattr("spkup.settings_dialog._ModelDownloadWorker", lambda _: worker)
+    mac_app._on_settings()
+    dialog = mac_app._settings_dialog
+    QTimer.singleShot(0, mac_app._cleanup)
+    dialog._on_download()
+    assert mac_app._settings_dialog is None
+    assert dialog._progress_dlg is None
+    worker.download_succeeded.disconnect.assert_called_once()
 
 
 def test_download_releases_progress_dialog_without_waiting(monkeypatch, dialog_factory):
@@ -857,7 +999,9 @@ def test_mac_refused_deletion_is_persistent_until_verified_reentry(
     assert kr.get_password.call_count == 2
     kr.get_password.reset_mock()
     dialog.reject()
-    app = SimpleNamespace(_config=config, _recorder=SimpleNamespace(set_device=lambda _: None))
+    app = SimpleNamespace(
+        _config=config, _settings_dialog=None, _recorder=SimpleNamespace(set_device=lambda _: None)
+    )
     with patch("spkup.app.resolve_device", return_value=None):
         from spkup.app import App
         App._on_mic_selected(app, {"name": "mic", "hostapi": "test"})

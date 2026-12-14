@@ -59,6 +59,7 @@ The macOS ARM64 release artifact is additive and does not replace the Windows ba
 - Expanded app folder: `spkup-X.Y.Z-macos-arm64/`
 - Primary app inside the folder: `spkup.app`
 - Primary executable inside the app: `spkup.app/Contents/MacOS/spkup`
+- Keep `LSUIElement` enabled for menu-bar startup. Opening Settings or Recent transcriptions switches the app to regular activation until the last window closes.
 - Runtime default: mlx-whisper `large-v3-turbo` on the Apple GPU
 - The spec bundles `mlx` (including `mlx.metallib`), `mlx_whisper`, and scipy's vendored array-api shims, and excludes `torch`, `numba` and `llvmlite`
 

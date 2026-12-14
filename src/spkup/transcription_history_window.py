@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .platform_support import is_macos
 from .transcription_history import TranscriptionHistoryEntry
 
 _PREVIEW_LIMIT = 72
@@ -41,6 +42,8 @@ class TranscriptionHistoryWindow(QDialog):
         self._entries: list[TranscriptionHistoryEntry] = []
 
         self.setWindowTitle("spkup - Recent History")
+        if is_macos():
+            self.setWindowFlags(Qt.WindowType.Window)
         self.setModal(False)
         self.resize(560, 420)
 
@@ -90,7 +93,7 @@ class TranscriptionHistoryWindow(QDialog):
         button_row.addWidget(self._delete_button)
 
         close_button = QPushButton("Close")
-        close_button.clicked.connect(self.hide)
+        close_button.clicked.connect(self.reject)
         button_row.addWidget(close_button)
 
         main_layout.addLayout(button_row)
@@ -110,13 +113,6 @@ class TranscriptionHistoryWindow(QDialog):
         selected_row = self._list_widget.currentRow()
         self._entries = list(entries)
         self._reload_items(selected_row)
-
-    def show_window(self) -> None:
-        if self.isMinimized():
-            self.showNormal()
-        self.show()
-        self.raise_()
-        self.activateWindow()
 
     def _reload_items(self, preferred_row: int = 0) -> None:
         self._list_widget.blockSignals(True)

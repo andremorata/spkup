@@ -42,7 +42,7 @@ No APM, no distributed tracing, no metrics dashboards.
 | Event | Level | Module |
 | --- | --- | --- |
 | App started | INFO | `__main__` |
-| Settings workers still running after the shared 500 ms shutdown deadline | WARNING | `app` |
+| Settings or update workers still running after the shared 500 ms shutdown deadline | WARNING | `app` |
 | Config loaded / created | INFO | `config` |
 | Hotkey listener started | INFO | `hotkey` |
 | Recording started | DEBUG | `hotkey` |

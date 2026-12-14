@@ -7,6 +7,7 @@ and the source `__version__`.
 ## [Unreleased]
 
 ### Changed
+- On macOS, either click opens the menu with Start and Stop dictation. Settings and Recent transcriptions now appear in the Dock and Cmd+Tab while open.
 - Both ZIPs now use PySide6 Essentials and omit PyAV, FFmpeg and the x264 and x265 video encoders.
 - Windows no longer includes ASIO inputs. If you used ASIO, select another microphone before dictating.
 

@@ -379,7 +379,10 @@ class SettingsDialog(QDialog):
         super().__init__(parent)
         from spkup import __version__
         self.setWindowTitle("spkup Settings")
-        self.setModal(True)
+        if is_macos():
+            self.setWindowFlags(Qt.WindowType.Window)
+        else:
+            self.setModal(True)
         self.resize(780, 580)
         self.setMinimumSize(700, 480)
         self.setStyleSheet(_stylesheet(self.palette()))
@@ -534,7 +537,7 @@ class SettingsDialog(QDialog):
 
         # Not in AppConfig: the Run key or Login Items hold the real state.
         self._autostart_checkbox = QCheckBox()
-        self._autostart_checkbox.setChecked(is_autostart_enabled())
+        self.sync_autostart()
         self._autostart_checkbox.setEnabled(autostart_available())
         startup = _Card()
         startup.row(
@@ -929,6 +932,18 @@ class SettingsDialog(QDialog):
         self.show_update_status(None, "Not checked yet")
         return _page("About", about)
 
+    def sync_autostart(self) -> None:
+        self._autostart_checkbox.setChecked(is_autostart_enabled())
+
+    def select_microphone(self, spec: dict | None) -> None:
+        # The tray may have discovered a new input since this window opened.
+        index = self._mic_combo.findData(spec) if spec is not None else 0
+        if index < 0 and spec is not None:
+            index = self._mic_combo.count()
+            self._mic_combo.addItem(f"{spec['name']} ({spec['hostapi']})", spec)
+        self._mic_combo.setCurrentIndex(index)
+        self._config.input_device = spec
+
     def show_update_status(self, update: UpdateInfo | None, text: str) -> None:
         """Show the latest update check result on the About page."""
         from spkup import __version__
@@ -944,6 +959,8 @@ class SettingsDialog(QDialog):
     # ---------- Slots --------------------------------------------------------
 
     def done(self, a0: int) -> None:
+        if self._progress_dlg is not None:
+            self._progress_dlg.reject()
         # setText also resets the line edit's undo history.
         self._api_key_edit.setText("")
         if hasattr(self, "_elevenlabs_key_edit"):

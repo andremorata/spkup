@@ -63,7 +63,8 @@ def _make_full_stub_app(
     return app  # type: ignore[return-value]
 
 
-def test_tray_left_click_starts_when_idle() -> None:
+@patch("spkup.app.is_macos", return_value=False)
+def test_tray_left_click_starts_when_idle(_mac) -> None:
     app = QObject.__new__(App)
     QObject.__init__(app)
     app._listener = MagicMock()
@@ -80,7 +81,8 @@ def test_tray_left_click_starts_when_idle() -> None:
     app._request_recording_stop.assert_not_called()
 
 
-def test_tray_left_click_stops_when_recording_or_pending() -> None:
+@patch("spkup.app.is_macos", return_value=False)
+def test_tray_left_click_stops_when_recording_or_pending(_mac) -> None:
     for active, pending in ((True, False), (False, True)):
         app = QObject.__new__(App)
         QObject.__init__(app)
@@ -119,7 +121,7 @@ def test_tray_non_trigger_activation_is_ignored_off_macos() -> None:
     app._menu.popup.assert_not_called()
 
 
-def test_tray_right_click_pops_menu_on_macos() -> None:
+def test_tray_clicks_leave_the_native_menu_in_charge_on_macos() -> None:
     app = QObject.__new__(App)
     QObject.__init__(app)
     app._listener = MagicMock()
@@ -132,11 +134,11 @@ def test_tray_right_click_pops_menu_on_macos() -> None:
     app._menu = MagicMock()
 
     with patch("spkup.app.is_macos", return_value=True):
+        app._on_tray_activated(QSystemTrayIcon.ActivationReason.Trigger)
         app._on_tray_activated(QSystemTrayIcon.ActivationReason.Context)
-        # Other non-trigger reasons stay inert even on macOS.
         app._on_tray_activated(QSystemTrayIcon.ActivationReason.DoubleClick)
 
-    app._menu.popup.assert_called_once()
+    app._menu.popup.assert_not_called()
     app._request_recording_start.assert_not_called()
     app._request_recording_stop.assert_not_called()
 
@@ -211,6 +213,7 @@ def test_autostart_toggle_failure_resyncs_tray_item_with_system() -> None:
     app = QObject.__new__(App)
     QObject.__init__(app)
     app._autostart_action = MagicMock()
+    app._settings_dialog = None
     with patch("spkup.app.enable_autostart", side_effect=RuntimeError("denied")), patch(
         "spkup.app.is_autostart_enabled", return_value=False
     ):

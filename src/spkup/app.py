@@ -8,8 +8,8 @@ from pathlib import Path
 from typing import cast
 
 from PySide6.QtCore import Qt, QRectF, QTimer, QObject, QUrl, Signal
-from PySide6.QtGui import QAction, QActionGroup, QColor, QCursor, QDesktopServices, QIcon, QPainter, QPixmap
-from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
+from PySide6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QIcon, QKeySequence, QPainter, QPixmap
+from PySide6.QtWidgets import QApplication, QDialog, QMenu, QMenuBar, QMessageBox, QSystemTrayIcon
 
 from spkup.accessibility import (
     focused_text_rect,
@@ -101,6 +101,42 @@ def _make_tray_icon(color: str | None = None) -> QIcon:
     return icon
 
 
+def _set_dock_visible(visible: bool) -> None:
+    if QApplication.platformName() != "cocoa":
+        return
+    from AppKit import (
+        NSApplication,
+        NSApplicationActivationPolicyAccessory,
+        NSApplicationActivationPolicyRegular,
+    )
+
+    app = NSApplication.sharedApplication()
+    policy = NSApplicationActivationPolicyRegular if visible else NSApplicationActivationPolicyAccessory
+    if app.activationPolicy() != policy:
+        app.setActivationPolicy_(policy)
+
+
+def _mac_menu_bar() -> QMenuBar:
+    def edit_field(name: str) -> None:
+        command = getattr(QApplication.focusWidget(), name, None)
+        if command is not None:
+            command()
+
+    # A parentless menu bar serves both windows. Qt supplies the application menu and Cmd+Q.
+    bar = QMenuBar()
+    edit = bar.addMenu("Edit")
+    for title, method, key in (
+        ("Cut", "cut", QKeySequence.StandardKey.Cut),
+        ("Copy", "copy", QKeySequence.StandardKey.Copy),
+        ("Paste", "paste", QKeySequence.StandardKey.Paste),
+        ("Select All", "selectAll", QKeySequence.StandardKey.SelectAll),
+    ):
+        action = edit.addAction(title)
+        action.setShortcut(key)
+        action.triggered.connect(lambda checked=False, name=method: edit_field(name))
+    return bar
+
+
 class App(QObject):
     _session_ready = Signal()
 
@@ -189,9 +225,16 @@ class App(QObject):
         self._tray.activated.connect(self._on_tray_activated)
 
         self._menu = QMenu()
+        if is_macos():
+            _set_dock_visible(False)
+            self._menu_bar = _mac_menu_bar()
+            self._transcription_history_window.finished.connect(self._sync_dock)
+            self._dictation_action = self._menu.addAction("Start dictation")
+            self._dictation_action.triggered.connect(self._toggle_dictation)
+            self._menu.aboutToShow.connect(self._sync_dictation_action)
+            self._menu.addSeparator()
         # macOS-only: the global hotkey is dead until the user grants
         # Input Monitoring. Surface a prominent, persistent entry to fix it.
-        # The tray left-click still records meanwhile, so the app stays usable.
         self._input_monitoring_action: QAction | None = None
         if is_macos() and not is_input_monitoring_trusted():
             self._input_monitoring_action = self._menu.addAction(
@@ -230,14 +273,8 @@ class App(QObject):
         assert quit_action is not None
         quit_action.triggered.connect(QApplication.quit)
 
-        # On macOS, attaching the menu via setContextMenu makes the OS pop it
-        # up on *every* click, including the left-click we use to toggle
-        # recording. Leave the tray menu unattached there and pop it up
-        # manually on the right-click (Context) activation instead. On Windows
-        # the native behavior is already left-click = trigger, right-click =
-        # menu, so keep using setContextMenu.
-        if not is_macos():
-            self._tray.setContextMenu(self._menu)
+        # Cocoa opens the attached menu on either click, Windows only on right-click.
+        self._tray.setContextMenu(self._menu)
         self._tray.show()
 
         # Read aloud (macOS): its own shortcut toggles reading the selection; Esc stops it.
@@ -270,25 +307,51 @@ class App(QObject):
     # ---------- Settings -----------------------------------------------------
 
     def _on_settings(self) -> None:
-        self._exec_settings_dialog(first_run=False)
+        self._show_settings(first_run=False)
 
     def _show_first_run_settings(self) -> None:
-        self._exec_settings_dialog(first_run=True)
+        self._show_settings(first_run=True)
 
-    def _exec_settings_dialog(self, first_run: bool) -> None:
+    def _show_settings(self, first_run: bool) -> None:
         from spkup.settings_dialog import SettingsDialog
 
+        if self._settings_dialog is not None:
+            self._show_window(self._settings_dialog)
+            return
         dlg = SettingsDialog(self._config, first_run=first_run)
         dlg.settings_saved.connect(self._on_settings_saved)
         dlg.check_updates_requested.connect(self._check_for_updates)
         dlg.install_update_requested.connect(self._confirm_and_install_update)
         dlg.show_update_status(*self._update_status)
         self._settings_dialog = dlg
+        if is_macos():
+            dlg.finished.connect(self._settings_closed)
+            self._show_window(dlg)
+            return
         try:
             dlg.exec()
         finally:
-            self._settings_dialog = None
-            dlg.dispose()
+            self._settings_closed()
+
+    def _settings_closed(self) -> None:
+        dlg, self._settings_dialog = self._settings_dialog, None
+        dlg.dispose()
+        if is_macos():
+            self._sync_dock()
+
+    def _sync_dock(self) -> None:
+        _set_dock_visible(
+            self._settings_dialog is not None or self._transcription_history_window.isVisible()
+        )
+
+    def _show_window(self, window: QDialog) -> None:
+        if is_macos():
+            _set_dock_visible(True)
+        if window.isMinimized():
+            window.showNormal()
+        window.show()
+        window.raise_()
+        window.activateWindow()
 
     def _on_settings_saved(self, new_config: AppConfig) -> None:
         old = self._config
@@ -334,11 +397,12 @@ class App(QObject):
                     self._listener.start()
 
         # Reinitialize transcriber if model / device / compute type changed
-        if (
+        model_changed = (
             old.model_size != new_config.model_size
             or old.device != new_config.device
             or old.compute_type != new_config.compute_type
-        ):
+        )
+        if model_changed and not is_macos():
             self._transcription_watchdog.stop()
             self._timeout_was_cuda_retry = False
             self._retry_action.setEnabled(False)
@@ -366,8 +430,11 @@ class App(QObject):
                 self._on_post_processing_started
             )
         else:
-            # Propagate config changes (e.g. idle-unload timeout) without rebuild.
+            # Non-modal Settings can save mid-transcription. Keep the worker's owner and watchdog.
             self._transcriber.update_config(new_config)
+            if model_changed and not self._transcribing_active:
+                self._transcriber.clear_retry_state()
+                self._set_retry_action_enabled(False)
 
         # Update input device if changed
         if old.input_device != new_config.input_device:
@@ -604,6 +671,8 @@ class App(QObject):
             self._mic_action_group.addAction(action)
 
     def _on_mic_selected(self, spec: dict | None) -> None:
+        if self._settings_dialog is not None:
+            self._settings_dialog.select_microphone(spec)
         if self._config.input_device == spec:
             return
         self._config = dataclasses.replace(self._config, input_device=spec)
@@ -758,7 +827,7 @@ class App(QObject):
                 (
                     "The global hotkey stays inactive until you allow spkup under "
                     "System Settings → Privacy & Security → Input Monitoring, then "
-                    "restart spkup. You can still record by clicking the menu-bar icon."
+                    "restart spkup. You can still choose Start dictation from the menu bar."
                 ),
                 QSystemTrayIcon.MessageIcon.Warning,
                 8000,
@@ -769,16 +838,18 @@ class App(QObject):
         open_input_monitoring_settings()
 
     def _on_tray_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
-        # On macOS the menu is not attached to the tray (see __init__), so a
-        # right-click only surfaces as a Context activation — pop the menu up
-        # at the cursor manually. Left-click (Trigger) toggles recording.
-        if is_macos() and reason == QSystemTrayIcon.ActivationReason.Context:
-            self._menu.popup(QCursor.pos())
-            return
+        if not is_macos() and reason == QSystemTrayIcon.ActivationReason.Trigger:
+            self._toggle_dictation()
 
-        if reason != QSystemTrayIcon.ActivationReason.Trigger:
-            return
+    def _sync_dictation_action(self) -> None:
+        if self._recording_active or self._recording_start_pending:
+            self._dictation_action.setText("Stop dictation")
+        elif self._transcribing_active:
+            self._dictation_action.setText("Cancel transcription")
+        else:
+            self._dictation_action.setText("Start dictation")
 
+    def _toggle_dictation(self) -> None:
         if self._recording_active or self._recording_start_pending:
             self._request_recording_stop("tray")
             return
@@ -908,7 +979,7 @@ class App(QObject):
         entries = self._transcription_history.list_entries()
         _log.info("Opening transcription history (%d entries)", len(entries))
         self._transcription_history_window.set_entries(entries)
-        self._transcription_history_window.show_window()
+        self._show_window(self._transcription_history_window)
 
     def _delete_transcription_history_entry(self, entry_id: str) -> None:
         deleted = self._transcription_history.delete(entry_id)
@@ -1108,13 +1179,20 @@ class App(QObject):
         except Exception:
             _log.exception("Could not change start on login")
         self._sync_autostart_action()
+        if self._settings_dialog is not None:
+            self._settings_dialog.sync_autostart()
 
     # ---------- Lifecycle ----------------------------------------------------
 
     def _cleanup(self) -> None:
         _log.info("spkup shutting down")
         self._recording_start_pending = False
-        watchdog = getattr(self, "_transcription_watchdog", None)
+        if self._settings_dialog is not None:
+            self._settings_dialog.reject()
+        for worker in (self._update_check_worker, self._update_download_worker):
+            if worker is not None and worker.isRunning():
+                settings_workers().retain(worker)
+        self._stop_transcription_watchdog()
         self._recording_active = False
         self._transcribing_active = False
         self._stop_recording_countdown()
@@ -1135,6 +1213,6 @@ class App(QObject):
         if not settings_workers().drained_on_exit():
             # aboutToQuit cleanup has run. Destroying a running QThread during
             # interpreter teardown would abort, even for a blocked HTTP read.
-            _log.warning("Exiting with unfinished Settings workers")
+            _log.warning("Exiting with unfinished Settings or update workers")
             os._exit(code)
         return code
