@@ -6,8 +6,8 @@ import time
 from pathlib import Path
 from typing import cast
 
-from PyQt6.QtCore import Qt, QRectF, QTimer, QObject, pyqtSignal
-from PyQt6.QtGui import QAction, QActionGroup, QColor, QCursor, QIcon, QPainter, QPixmap
+from PyQt6.QtCore import Qt, QRectF, QTimer, QObject, QUrl, pyqtSignal
+from PyQt6.QtGui import QAction, QActionGroup, QColor, QCursor, QDesktopServices, QIcon, QPainter, QPixmap
 from PyQt6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
 
 from spkup.accessibility import (
@@ -49,6 +49,7 @@ from spkup.updater import (
     can_auto_apply_update,
     launch_staged_update,
     mark_update_started,
+    needs_manual_install,
 )
 
 _log = logging.getLogger(__name__)
@@ -438,6 +439,11 @@ class App(QObject):
             update.prerelease,
         )
 
+        if needs_manual_install(update.version):
+            # Refused before. Only the About page says so; its Update button offers the link.
+            self._set_update_status(update, f"spkup {update.version} must be downloaded by hand")
+            return
+
         self._set_update_status(update, f"spkup {update.version} is available")
         if self._settings_dialog is not None:
             return  # The About page shows it; its Update button asks to install.
@@ -454,7 +460,26 @@ class App(QObject):
         if can_apply:
             self._confirm_and_install_update(update)
 
+    def _offer_manual_download(self, update: UpdateInfo) -> None:
+        self._set_update_status(update, f"spkup {update.version} must be downloaded by hand")
+        reply = QMessageBox.question(
+            None,
+            "spkup update",
+            (
+                f"spkup cannot install version {update.version} by itself, because it is signed "
+                "with an identity that this version does not know.\n\n"
+                f"Download it from {update.html_url} and replace spkup.app.\n\n"
+                "Open the download page now?"
+            ),
+        )
+        if reply == QMessageBox.StandardButton.Yes:
+            QDesktopServices.openUrl(QUrl(update.html_url))
+
     def _confirm_and_install_update(self, update: UpdateInfo) -> None:
+        if needs_manual_install(update.version):
+            self._offer_manual_download(update)
+            return
+
         release_kind = "nightly pre-release" if update.prerelease else "release"
         reply = QMessageBox.question(
             None,
@@ -499,7 +524,11 @@ class App(QObject):
 
     def _on_update_download_error(self, msg: str) -> None:
         _log.error("Update download failed: %s", msg)
-        self._set_update_status(self._update_status[0], "Update failed")
+        update = self._update_status[0]
+        if update is not None and needs_manual_install(update.version):
+            self._offer_manual_download(update)
+            return
+        self._set_update_status(update, "Update failed")
         QMessageBox.critical(None, "spkup update failed", msg)
 
     def _on_update_download_finished(self, update: UpdateInfo, staged_path) -> None:

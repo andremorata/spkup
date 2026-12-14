@@ -30,8 +30,27 @@ from spkup.update_checker import UpdateInfo
 _log = logging.getLogger(__name__)
 
 
+# The only two signers a macOS update may have: the self-signed "spkup Code Signing" certificate
+# and Developer ID of team PUPM94MU32 (docs/packaging-release.md §7).
+_DEVELOPER_TEAM = "PUPM94MU32"
+_SELF_SIGNED_REQUIREMENT = (
+    'identifier "dev.andremorata.spkup" and '
+    'certificate leaf = H"6e81321e82914d8e5c2112c1c0891139a6a0052e"'
+)
+_DEVELOPER_ID_REQUIREMENT = (
+    'identifier "dev.andremorata.spkup" and anchor apple generic and '
+    "certificate 1[field.1.2.840.113635.100.6.2.6] exists and "
+    "certificate leaf[field.1.2.840.113635.100.6.1.13] exists and "
+    f'certificate leaf[subject.OU] = "{_DEVELOPER_TEAM}"'
+)
+
+
 class UpdateApplyError(RuntimeError):
     """Raised when an update cannot be staged or applied."""
+
+
+class UnknownSignerError(UpdateApplyError):
+    """Raised when neither known identity signed an update, so only the user can install it."""
 
 
 def can_auto_apply_update() -> bool:
@@ -207,15 +226,18 @@ def current_app_bundle(executable: Path | None = None) -> Path:
     return bundle
 
 
-def designated_requirement(bundle: Path) -> str:
-    for line in _run(["codesign", "-d", "-r-", str(bundle)]).splitlines():
-        if "designated =>" in line:
-            return line.split("designated =>", 1)[1].strip()
-    raise UpdateApplyError(f"Could not read the code signature of {bundle}")
+def accepted_signers(current_app: Path) -> str:
+    """Return the code requirement an update must satisfy.
+
+    An app on Developer ID stays on it: going back would cost the macOS privacy grants.
+    """
+    if f"TeamIdentifier={_DEVELOPER_TEAM}" in _run(["codesign", "-dv", str(current_app)]).splitlines():
+        return _DEVELOPER_ID_REQUIREMENT
+    return f"({_SELF_SIGNED_REQUIREMENT}) or ({_DEVELOPER_ID_REQUIREMENT})"
 
 
 def check_macos_bundle(new_app: Path, current_app: Path, version: str) -> None:
-    """Refuse a bundle that is damaged, mislabeled, or signed by another identity."""
+    """Refuse a bundle that is damaged, mislabeled, or signed by an unknown identity."""
     try:
         new_info = plistlib.loads((new_app / "Contents" / "Info.plist").read_bytes())
         current_info = plistlib.loads((current_app / "Contents" / "Info.plist").read_bytes())
@@ -227,12 +249,15 @@ def check_macos_bundle(new_app: Path, current_app: Path, version: str) -> None:
         raise UpdateApplyError(f"The downloaded app is not version {version}.")
 
     _run(["codesign", "--verify", "--deep", "--strict", str(new_app)])
-    # An ad hoc requirement pins one build's cdhash, so only a certificate-based
-    # requirement can carry over. When it does, the new build must satisfy it:
-    # that is what keeps the macOS privacy grants and blocks a foreign signer.
-    requirement = designated_requirement(current_app)
-    if not requirement.startswith("cdhash"):
-        _run(["codesign", "--verify", "--deep", "--strict", f"-R={requirement}", str(new_app)])
+    requirement = accepted_signers(current_app)
+    try:
+        _run(["codesign", "--verify", "--strict", f"-R={requirement}", str(new_app)])
+    except UpdateApplyError as exc:
+        _log.error("Update %s refused: %s", version, exc)
+        raise UnknownSignerError(
+            f"spkup {version} is signed with an identity that this version does not know, "
+            "so it was not installed."
+        ) from exc
 
 
 def prepare_macos_update(update: UpdateInfo, zip_path: Path, current_app: Path) -> Path:
@@ -352,11 +377,28 @@ def build_macos_update_script(
     return script_path
 
 
+def _refused_marker(version: str) -> Path:
+    return update_staging_dir(version) / "refused"
+
+
+def needs_manual_install(version: str) -> bool:
+    """True when this app already refused the signature of that version."""
+    return _refused_marker(version).exists()
+
+
 def stage_update(update: UpdateInfo, zip_path: Path) -> Path:
     """Get a downloaded update ready to apply. Returns what launch_staged_update takes."""
-    if is_macos():
+    if not is_macos():
+        return zip_path
+    try:
         return prepare_macos_update(update, zip_path, current_app_bundle())
-    return zip_path
+    except UnknownSignerError:
+        # Remembered, so the app does not download and refuse it again at every start.
+        marker = _refused_marker(update.version)
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.touch()
+        zip_path.unlink(missing_ok=True)
+        raise
 
 
 def launch_staged_update(

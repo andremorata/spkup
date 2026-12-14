@@ -1,4 +1,5 @@
 import json
+import re
 from io import BytesIO
 
 import pytest
@@ -205,3 +206,37 @@ def test_select_available_update_reads_github_sha256_digest() -> None:
 
     assert update is not None
     assert update.asset.sha256 == "abc123"
+
+
+def _mac_release(version: str, suffix: str = ""):
+    name = f"spkup-{version}-macos-arm64{suffix}.zip"
+    asset = {"name": name, "browser_download_url": f"https://example.test/{name}", "size": 5}
+    return _release(version, assets=[asset])
+
+
+# The two last self-signed releases, then two notarized ones.
+_MOVE_TO_DEVELOPER_ID = [
+    _mac_release("0.8.1", "-notarized"),
+    _mac_release("0.8.0", "-notarized"),
+    _mac_release("0.7.2"),
+    _mac_release("0.7.1"),
+]
+
+
+def test_select_available_update_picks_the_notarized_asset() -> None:
+    update = select_available_update(_MOVE_TO_DEVELOPER_ID, "0.7.2", platform_tag="macos-arm64")
+
+    assert update is not None
+    assert update.version == "0.8.1"
+    assert update.asset.name == "spkup-0.8.1-macos-arm64-notarized.zip"
+
+
+def test_version_0_7_1_updates_to_the_last_self_signed_release(monkeypatch) -> None:
+    """0.7.1 cannot verify Developer ID, so the name it looks for must not match such a build."""
+    pattern_in_0_7_1 = r"^spkup-(\d+\.\d+\.\d+)-(windows-x64|macos-arm64)\.zip$"
+    monkeypatch.setattr("spkup.update_checker._PLATFORM_ASSET_RE", re.compile(pattern_in_0_7_1))
+
+    update = select_available_update(_MOVE_TO_DEVELOPER_ID, "0.7.1", platform_tag="macos-arm64")
+
+    assert update is not None
+    assert update.version == "0.7.2"

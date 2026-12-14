@@ -1,8 +1,9 @@
 import sys
 from unittest.mock import MagicMock
 
+import pytest
 from PyQt6.QtCore import QObject
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtWidgets import QApplication, QMessageBox
 
 from spkup.app import App
 from spkup.config import AppConfig
@@ -127,3 +128,49 @@ def test_update_available_with_settings_open_only_updates_about_page(monkeypatch
     )
     app._confirm_and_install_update.assert_not_called()
     assert app._update_status == (update, "spkup 0.2.4 is available")
+
+
+@pytest.fixture
+def refused(monkeypatch):
+    """Version 0.2.4 was refused before. Returns the fakes for the question and the browser."""
+    ask, browser = MagicMock(return_value=QMessageBox.StandardButton.Yes), MagicMock()
+    monkeypatch.setattr("spkup.app.needs_manual_install", lambda version: version == "0.2.4")
+    monkeypatch.setattr("spkup.app.can_auto_apply_update", lambda: True)
+    monkeypatch.setattr("spkup.app.QMessageBox.question", ask)
+    monkeypatch.setattr("spkup.app.QDesktopServices.openUrl", browser)
+    return ask, browser
+
+
+def test_refused_update_is_not_offered_again_at_startup(refused) -> None:
+    ask, _browser = refused
+    app = _stub_app(AppConfig())
+
+    app._on_update_available(_update())
+
+    ask.assert_not_called()
+    app._tray.showMessage.assert_not_called()
+    assert app._update_status == (_update(), "spkup 0.2.4 must be downloaded by hand")
+
+
+def test_refused_update_offers_the_download_page(refused) -> None:
+    ask, browser = refused
+    app = _stub_app(AppConfig())
+    app._download_and_apply_update = MagicMock()
+
+    app._confirm_and_install_update(_update())
+
+    assert _update().html_url in ask.call_args.args[2]
+    assert browser.call_args.args[0].toString() == _update().html_url
+    app._download_and_apply_update.assert_not_called()
+
+
+def test_refusal_after_the_download_offers_the_download_page(refused) -> None:
+    ask, browser = refused
+    ask.return_value = QMessageBox.StandardButton.No
+    app = _stub_app(AppConfig())
+    app._update_status = (_update(), "Downloading")
+
+    app._on_update_download_error("signed by someone else")
+
+    ask.assert_called_once()
+    browser.assert_not_called()
