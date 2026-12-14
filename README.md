@@ -38,6 +38,12 @@ Push-to-talk speech-to-text for **Windows 11 x64** and **Apple Silicon macOS**, 
 
 ## Install & Setup
 
+### Install with Homebrew (Apple Silicon, macOS 14.4 or later)
+
+```sh
+brew install --cask andremorata/tap/spkup
+```
+
 ### Download a pre-built release
 
 Download the latest archive for your platform from [GitHub Releases](https://github.com/andremorata/spkup/releases):
