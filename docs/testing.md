@@ -44,6 +44,8 @@ QT_QPA_PLATFORM=offscreen PYTHONPATH=src pytest
 | `clipboard.py` | `tests/test_clipboard.py` | `setText` called with correct string (mock `QApplication.clipboard()`) |
 | `platform_support.py` | `tests/test_platform_support.py` | Platform tags, paths, feature capabilities, and artifact names |
 | `scripts/run_limited.py` | `tests/test_run_limited.py` | Time, process and memory limits over the whole tree, an orphan that left the process group, a failed measurement, a killed runner, refusal to start twice or low on memory. Uses only fake processes that end by themselves |
+| `scripts/sign-macos.sh`, `scripts/package-macos.sh` | `tests/test_macos_release_scripts.py` | With fake Apple tools: no or partial secrets, self-signed and Developer ID signing of every binary, each way notarization can fail, ZIP name with and without a ticket |
+| `scripts/rthook_mlx.py`, `rthook_numba.py`, `check_macos_minos.py`, `third_party_licenses.py`, `spkup.entitlements` | `tests/test_packaging_scripts.py` | MLX choice by kernel version and the fallback, with a fake loader; the `numba` stand-in covers what `mlx_whisper` uses; a binary that is too new or a missing license fails; no extra hardened runtime exception |
 | frozen entry points | `tests/test_frozen_entrypoints.py` | `__main__.py` and `scripts/smoke_frozen.py` call `freeze_support()` first and run nothing at module level; the smoke refuses to run without the limits or from inside itself. Reads the source, never freezes or runs an app |
 | platform-sensitive imports | `tests/test_platform_imports.py` | Config, logging, model manager, autostart, updater, and playback modules import on macOS without Windows-only env/modules |
 | `accessibility.py` | `tests/test_accessibility.py` | Platform gating, trust detection via mocked `ApplicationServices`, prompt option passed, settings deep link, pyobjc-missing fallback |
@@ -99,7 +101,7 @@ These modules involve Qt widget painting, hardware I/O, or CUDA inference — no
 | `recorder.py` (stream) | Windows and macOS: hold hotkey, speak, release → non-empty array shape printed to stdout. macOS requires Microphone permission. |
 | `transcriber.py` | Audio captured → text transcribed correctly in PT and EN, including mixed PT/EN in one recording; Windows validates CUDA path, Apple Silicon validates the MLX path (log shows `engine=mlx`) and that a silent recording yields no text |
 | `settings_dialog.py` | Dialog opens; hotkey capture works; save writes to `config.json`. About shows the current version, Check now updates "Available version", the release notes link opens GitHub, and Update is enabled only in packaged builds with a newer release |
-| `updater.py` (macOS apply) | On a copy of `spkup.app` outside `/Applications`, signed with the "spkup Code Signing" identity: Update downloads, the app quits and the new version opens from the same path; `~/Library/Caches/spkup/updates/X.Y.Z/apply-update.log` ends with `update applied`; Accessibility and Input Monitoring stay granted. A ZIP with a wrong SHA-256 or another signer is refused and the installed app is untouched |
+| `updater.py` (macOS apply) | On a copy of `spkup.app` outside `/Applications`, signed with the "spkup Code Signing" identity: Update downloads, the app quits and the new version opens from the same path; `~/Library/Caches/spkup/updates/X.Y.Z/apply-update.log` ends with `update applied`; Accessibility and Input Monitoring stay granted. A ZIP with a wrong SHA-256 or another signer is refused and the installed app is untouched. Another signer also opens the question about the release page, once per version |
 | Vocabulary / AI Cleanup pages + `post_processing.py` | Dictate "Tempobase", "spkup" and "Diagnet" in three setups: vocabulary only, Ollama with the default local model, and OpenAI. Check the log for post-processing latency. Stop Ollama mid-use: the raw text still lands in the clipboard and a WARNING is logged. The OpenAI key shows up in Keychain Access / Credential Manager under `spkup`, never in `config.json` or the log. Packaged builds on both platforms read the stored key |
 | `read_aloud.py` (macOS) | Select text in TextEdit (Accessibility path) and in Chrome or VS Code (Cmd+C path), press `ctrl+shift+r`: reading starts, and the clipboard holds what it held before. Press the shortcut again, then Esc, mid-sentence: audio stops at once. Without an ElevenLabs key, Luciana (Enhanced) reads; with a key, Fernanda reads and the log shows `first ElevenLabs audio after`; with Wi-Fi off and a key, Luciana reads and a notification explains why. Without Accessibility, the native prompt and a notification appear. Packaged build reads the stored key. Settings → Read Aloud: opening Settings asks for no Keychain password; opening the ElevenLabs voice list loads the account voices (a wrong key shows the HTTP error); the system voice list shows the installed pt_BR voices; pick a voice and 1.2×, press Test voice: it reads faster with that voice and the button turns into Stop; after Save the shortcut reads with the same choices |
 | `autostart.py` (start on login) | Packaged app: turn on Start on login in Settings → the tray item is checked, and spkup is in the Run key (Windows) or System Settings → General → Login Items (macOS); log out and in, spkup starts. Turn it off in Login Items → the tray item and Settings show it off. On a macOS source run the switch is disabled and the tray item is absent |
@@ -143,6 +145,16 @@ SPKUP_SMOKE_BUILD=1 python -m PyInstaller --noconfirm spkup-macos.spec   # after
 python scripts/run_limited.py -- \
   dist/spkup-smoke.app/Contents/MacOS/spkup-smoke AUDIO_16KHZ_MONO.wav MLX_MODEL_DIR
 ```
+
+To test the hardened runtime without a Developer ID, sign every binary of `spkup-smoke.app` and then
+the app with `codesign --force --sign - --options runtime`. Give the app the entitlements of
+`scripts/spkup.entitlements` plus `com.apple.security.cs.disable-library-validation`, in a copy of the
+file. The hardened runtime only loads libraries of the app's own team, and an ad hoc signature has
+none. The published app must not have that exception.
+
+Result of the only run so far (2026-12-14, M5 Max, macOS 27.2.1): everything passed up to HTTPS, then
+macOS killed the app while `mlx_whisper` imported `numba`. The app no longer carries `numba`. VAD, MLX and
+the transcription have not run in a frozen app with the hardened runtime yet.
 
 ---
 

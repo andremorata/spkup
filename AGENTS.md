@@ -49,7 +49,8 @@ QT_QPA_PLATFORM=offscreen PYTHONPATH=src python -m pytest tests/ -q
 Build and install the packaged app locally: `scripts/build-macos.sh` or
 `scripts/build-windows.ps1`. Package and release: see `docs/packaging-release.md`. The version contract is single-source:
 `__version__` in `src/spkup/__init__.py` drives the `vX.Y.Z` git tag and the
-`spkup-X.Y.Z-{windows-x64,macos-arm64}.zip` artifact names. Don't introduce a second version source.
+`spkup-X.Y.Z-{windows-x64,macos-arm64}.zip` artifact names. A notarized macOS ZIP is
+`spkup-X.Y.Z-macos-arm64-notarized.zip`, a name that 0.7.1 and earlier skip on purpose. Don't introduce a second version source.
 
 ## Threading rules (critical — get this wrong and the app crashes)
 

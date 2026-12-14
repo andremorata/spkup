@@ -18,7 +18,7 @@ Push-to-talk speech-to-text for **Windows 11 x64** and **Apple Silicon macOS**, 
 
 ## Platform Support
 
-**Supported platforms:** Windows 11 x64 and macOS ARM64 (Apple Silicon), Python 3.12. Intel macOS and Linux are not currently packaged or supported.
+**Supported platforms:** Windows 11 x64 and macOS 14.4 or later on Apple Silicon, Python 3.12. Intel macOS and Linux are not currently packaged or supported.
 
 | Feature | Windows 11 x64 | macOS ARM64 (Apple Silicon) |
 | --- | --- | --- |
@@ -32,7 +32,7 @@ Push-to-talk speech-to-text for **Windows 11 x64** and **Apple Silicon macOS**, 
 | **Start on login** | `Settings → General` or tray menu (Registry Run key; packaged or source) | `Settings → General` or menu-bar menu (`Login Items`; packaged `spkup.app` only) |
 | **In-app updates** | Confirm-before-apply ZIP download, SHA-256 verification, restart (packaged builds) | Confirm-before-apply ZIP download, SHA-256 & signature verification, atomic swap with rollback (packaged builds in a writable folder) |
 | **API key storage** | Windows Credential Manager | macOS Keychain (attribute-only check on Settings open; no password prompt until first use) |
-| **Signing / OS prompts** | Release ZIPs are not code-signed | Signed with a stable self-signed identity (not notarized; Gatekeeper approval on first install); requires Microphone, Input Monitoring, and Accessibility grants |
+| **Signing / OS prompts** | Release ZIPs are not code-signed | Signed with a stable identity; ZIPs named `-notarized` are also notarized by Apple, the others need your approval on first install; requires Microphone, Input Monitoring, and Accessibility grants |
 
 ---
 
@@ -43,7 +43,7 @@ Push-to-talk speech-to-text for **Windows 11 x64** and **Apple Silicon macOS**, 
 Download the latest archive for your platform from [GitHub Releases](https://github.com/andremorata/spkup/releases):
 
 - **Windows 11 x64**: `spkup-X.Y.Z-windows-x64.zip` — extract the folder and run `spkup.exe`. Includes bundled NVIDIA CUDA/cuDNN runtime DLLs for GPU transcription. (Release ZIPs are not code-signed.)
-- **macOS ARM64 (Apple Silicon)**: `spkup-X.Y.Z-macos-arm64.zip` — extract and move `spkup.app` into a writable folder such as `/Applications` or `~/Applications` before launching (do not run directly from the ZIP). Because the app is not notarized, Gatekeeper may require manual approval on first launch (e.g., right-click → **Open**).
+- **Apple Silicon, macOS 14.4 or later**: `spkup-X.Y.Z-macos-arm64.zip` or `spkup-X.Y.Z-macos-arm64-notarized.zip` — extract and move `spkup.app` into a writable folder such as `/Applications` or `~/Applications` before launching (do not run directly from the ZIP). If the ZIP name does not end in `-notarized`, macOS blocks the first launch: approve it in **System Settings → Privacy & Security → Open Anyway**.
 
 On first launch, **Settings → Transcription** opens so you can download a Whisper model before dictating.
 
@@ -94,7 +94,7 @@ macOS gates several features behind Privacy & Security grants:
 - **Input Monitoring** (`System Settings → Privacy & Security → Input Monitoring`): required for the global push-to-talk hotkey. On first launch, spkup detects a missing grant, triggers the native macOS prompt (which adds spkup to the list), and adds a **Grant Input Monitoring permission…** action to the menu-bar menu. Grant it and restart spkup for the hotkey to fire; until then you can still record by left-clicking the menu-bar icon. When running from source (`python -m spkup`), macOS checks the grant of the terminal app that launched it rather than Python.
 - **Accessibility** (`System Settings → Privacy & Security → Accessibility`): required for auto-paste (`Cmd+V`), floating the overlay above the text cursor, intercepting `Esc`/`Return` during dictation, and **Read Aloud**. Without it, dictation still copies to the clipboard and the overlay uses your configured screen position.
 
-macOS ties permissions and Keychain access lists to the app's code signature. Release builds signed with the stable `"spkup Code Signing"` identity keep your grants across updates, whereas local ad-hoc builds lose them on rebuild (see [docs/packaging-release.md §7](docs/packaging-release.md#7-macos-signing-identity)).
+macOS ties these permissions to the app's code signature. Release builds keep your grants across updates, with one exception: the first notarized version is signed with a new identity, so macOS asks for them again. Local ad hoc builds lose them on every rebuild (see [docs/packaging-release.md §7](docs/packaging-release.md#7-macos-signing-and-notarization)).
 
 ---
 

@@ -225,6 +225,9 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
       - name: Download release artifacts
         uses: actions/download-artifact@v7
         with:
@@ -233,18 +236,23 @@ jobs:
           merge-multiple: true
 
       - name: Verify expected release assets
+        id: assets
         shell: bash
         run: |
           set -euo pipefail
           test -f "release-assets/${{ needs.release-meta.outputs.windows_archive_name }}"
           # Exactly one ZIP for the Mac: the usual name, or the notarized one.
           test "$(ls release-assets/*-macos-arm64*.zip | wc -l)" -eq 1
+          if ls release-assets/*-notarized.zip; then
+            echo "notes=.github/notarized-release-notes.md" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Publish GitHub Release assets
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ github.ref_name }}
           name: spkup v${{ needs.release-meta.outputs.version }}
+          body_path: ${{ steps.assets.outputs.notes }}
           generate_release_notes: true
           fail_on_unmatched_files: true
           overwrite_files: true

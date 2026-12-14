@@ -248,12 +248,16 @@ jobs:
           merge-multiple: true
 
       - name: Verify expected release assets
+        id: assets
         shell: bash
         run: |
           set -euo pipefail
           test -f "release-assets/${{ needs.prepare-nightly.outputs.windows_archive_name }}"
           # Exactly one ZIP for the Mac: the usual name, or the notarized one.
           test "$(ls release-assets/*-macos-arm64*.zip | wc -l)" -eq 1
+          if ls release-assets/*-notarized.zip; then
+            echo "notes=.github/notarized-release-notes.md" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Create and push release tag
         shell: bash
@@ -270,6 +274,7 @@ jobs:
           tag_name: ${{ needs.prepare-nightly.outputs.tag_name }}
           name: "spkup v${{ needs.prepare-nightly.outputs.version }}"
           prerelease: false
+          body_path: ${{ steps.assets.outputs.notes }}
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: |
