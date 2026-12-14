@@ -18,9 +18,9 @@ ALREADY_RUNNING = "SPKUP_SMOKE_RUNNING"
 def check_imports() -> object:
     import spkup.app  # noqa: F401
     import spkup.read_aloud  # noqa: F401
-    from PyQt6.QtCore import QT_VERSION_STR
+    from PySide6.QtCore import qVersion
 
-    return QT_VERSION_STR
+    return qVersion()
 
 
 def check_ctypes_callback() -> object:

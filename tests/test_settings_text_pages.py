@@ -1,15 +1,18 @@
+import gc
 import sys
+import weakref
 from types import SimpleNamespace
-from unittest.mock import DEFAULT, patch
+from unittest.mock import DEFAULT, Mock, patch
 
 import pytest
-from PyQt6.QtCore import QObject, pyqtSignal
-from PyQt6.QtWidgets import QApplication, QLabel, QMessageBox
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, Signal
+from PySide6.QtWidgets import QApplication, QLabel, QMessageBox, QProgressDialog
 
+from spkup.app import App
 from spkup.config import AppConfig, load, save
 from spkup.keychain import get_first_secret
 from spkup.post_processing import KEYRING_SERVICE, KEYRING_USERNAME, get_openai_key, pack_openai_key
-from spkup.read_aloud import elevenlabs_key_accounts
+from spkup.read_aloud import VoiceListWorker, _SpeechWorker, elevenlabs_key_accounts
 from spkup.settings_dialog import SettingsDialog, parse_replacements
 
 _qapp: QApplication = QApplication.instance() or QApplication(sys.argv[:1])  # type: ignore[assignment]
@@ -30,6 +33,72 @@ def dialog_factory(monkeypatch):
         kr.set_password.side_effect = lambda _, account, value: written.update({account: value})
         kr.get_password.side_effect = lambda _, account: written.get(account, DEFAULT)
         yield lambda config: (SettingsDialog(config), kr)
+
+
+@pytest.mark.parametrize("mac", [True, False])
+@pytest.mark.parametrize("save_changes", [False, True], ids=["cancel", "save"])
+def test_settings_close_clears_keys_and_releases_widgets(
+    monkeypatch, dialog_factory, mac, save_changes
+) -> None:
+    monkeypatch.setattr("spkup.settings_dialog.is_macos", lambda: mac)
+    monkeypatch.setattr("spkup.settings_dialog.uses_mlx_engine", lambda: mac)
+    monkeypatch.setattr("spkup.settings_dialog.autostart_available", lambda: False)
+    app = App.__new__(App)
+    QObject.__init__(app)
+    app._config = AppConfig(post_processing_provider="openai")
+    app._update_status = (None, "Not checked yet")
+    saved = []
+    app._on_settings_saved = saved.append
+    refs = []
+    remaining = []
+    # Keep real Qt connections. A Mock signal records the bound method passed
+    # to disconnect, keeping a reference to the dialog under test.
+    preview = _SpeechWorker("test", None, 0)
+    voices = VoiceListWorker("fake")
+    preview.start = voices.start = lambda: None
+    voices.requestInterruption = Mock()
+    monkeypatch.setattr("spkup.settings_dialog._SpeechWorker", lambda *args: preview)
+    monkeypatch.setattr("spkup.settings_dialog.VoiceListWorker", lambda key: voices)
+
+    def close_dialog(dialog):
+        refs.extend(weakref.ref(w) for w in (dialog, dialog._device_combo, dialog._compute_combo))
+        fields = [dialog._api_key_edit]
+        if mac:
+            fields.append(dialog._elevenlabs_key_edit)
+        for field in fields:
+            field.setText("test-key")
+        if mac:
+            dialog._on_test_voice()
+            dialog._load_elevenlabs_voices()
+        if save_changes:
+            dialog._on_save()
+        else:
+            dialog.reject()
+        remaining.extend(bool(field.text()) for field in fields)
+
+    monkeypatch.setattr(SettingsDialog, "exec", close_dialog)
+    app._exec_settings_dialog(first_run=False)
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    gc.collect()
+    assert len(saved) == int(save_changes)
+    assert not any(remaining)
+    assert all(ref() is None for ref in refs)
+    if mac:
+        assert preview._stopped.is_set()
+        voices.requestInterruption.assert_called_once_with()
+
+
+def test_download_releases_progress_dialog_without_waiting(monkeypatch, dialog_factory):
+    dialog, _ = dialog_factory(AppConfig())
+    worker = Mock()
+    worker.isRunning.return_value = False
+    monkeypatch.setattr("spkup.settings_dialog._ModelDownloadWorker", lambda size: worker)
+    monkeypatch.setattr(QProgressDialog, "exec", lambda progress: progress.reject())
+    dialog._on_download()
+    worker.wait.assert_not_called()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert not dialog.findChildren(QProgressDialog)
+    dialog.dispose()
 
 
 def test_parse_replacements_ignores_blank_and_malformed_lines() -> None:
@@ -502,8 +571,8 @@ def test_opening_settings_never_reads_a_secret(monkeypatch, dialog_factory) -> N
 
 
 class _FakeVoiceListWorker(QObject):
-    loaded = pyqtSignal(list)
-    failed = pyqtSignal(str)
+    loaded = Signal(list)
+    failed = Signal(str)
     started: list[str] = []
 
     def __init__(self, api_key: str) -> None:
@@ -521,8 +590,8 @@ class _FakeVoiceListWorker(QObject):
 
 
 class _FakeSpeechWorker(QObject):
-    notice = pyqtSignal(str)
-    finished = pyqtSignal()
+    notice = Signal(str)
+    finished = Signal()
     created: list[tuple] = []
 
     def __init__(self, *args) -> None:

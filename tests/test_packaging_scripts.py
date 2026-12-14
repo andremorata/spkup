@@ -142,6 +142,10 @@ def test_licenses_cover_bundled_packages_and_the_static_texts(monkeypatch, tmp_p
     assert "third-party-licenses/some-package/licenses_LICENSE.txt" in names
     assert "third-party-licenses/pyinstaller/COPYING.txt" in names
     assert "third-party-licenses/README.md" in names
+    assert "third-party-licenses/LGPL-3.0.txt" in names
+    assert "third-party-licenses/GPL-3.0.txt" in names
+    assert "third-party-licenses/Qt-notices.txt" in names
+    assert not any(name.endswith(("FFmpeg.txt", "x264.txt", "x265.txt")) for name in names)
     assert not any("not-bundled" in name for name in names)
 
 
@@ -150,11 +154,73 @@ def test_licenses_fail_the_build_when_a_text_is_missing(monkeypatch, tmp_path) -
         _licenses(monkeypatch, tmp_path, "pkg/code.so", "pkg/code.so")
 
 
+@pytest.mark.parametrize("license", ["GPL-3.0-only", "AGPL-3.0-or-later", "GNU General Public License"])
+def test_disallow_gpl_dependency_even_with_license_text(monkeypatch, tmp_path, license):
+    dist = _Distribution(tmp_path, "example", ["example.py", "dist-info/LICENSE"])
+    dist.metadata["License-Expression"] = license
+    monkeypatch.setattr(third_party_licenses, "distributions", lambda: [dist])
+    with pytest.raises(SystemExit, match="GPL license"):
+        third_party_licenses.license_entries([("example", str(tmp_path / "example.py"), "PYMODULE")])
+
+
+@pytest.mark.parametrize("declaration", [
+    "License under the terms of\nGNU General Public License v3",
+    "GNU Affero General\n Public License",
+    "BSD\nGPL-3.0-only",
+])
+def test_reject_multiline_gpl_declarations(declaration):
+    with pytest.raises(SystemExit, match="GPL license"):
+        third_party_licenses._check_license("example", {"License": declaration})
+
+
+def test_qt_notices_match_the_installed_lgpl_build():
+    from importlib.metadata import metadata
+
+    credits = (third_party_licenses.STATIC_DIR / "Qt-notices.txt").read_text(encoding="utf-8")
+    for text in ("3.3.1 (doubleconversion)", "3.4.0 (doubleconversion)", "the V8 project authors",
+                 "Redistributions in binary form", "THIS SOFTWARE IS PROVIDED"):
+        assert text in credits
+    for name in ("pyside6-essentials", "shiboken6"):
+        third_party_licenses._check_license(name, metadata(name))
+    with pytest.raises(SystemExit, match="Missing source link"):
+        third_party_licenses._check_license("shiboken6", {
+            "License-Expression": "LGPL-3.0-only OR GPL-3.0-only", "Version": "99.99.99",
+        })
+
+
 def test_licenses_fail_the_build_on_an_unknown_native_library(monkeypatch, tmp_path) -> None:
     library = "av/.dylibs/libnewcodec.1.dylib"
 
     with pytest.raises(SystemExit, match="libnewcodec"):
         _licenses(monkeypatch, tmp_path, library, library, "av.dist-info/LICENSE")
+
+
+def test_array_transcription_and_vad_import_without_pyav() -> None:
+    # Fresh interpreter so an earlier import cannot hide a dependency on the decoder.
+    subprocess.run(
+        [sys.executable, "-c", """
+import os, runpy, sys
+os.environ['SD_ENABLE_ASIO'] = '1'
+runpy.run_path(sys.argv[1])
+assert 'SD_ENABLE_ASIO' not in os.environ
+from faster_whisper import WhisperModel
+from faster_whisper.vad import collect_chunks, get_speech_timestamps
+from unittest.mock import Mock, patch
+import numpy as np
+assert not hasattr(sys.modules['av'], 'open')
+audio = np.zeros(16000, dtype=np.float32)
+# Run the real array path up to VAD. Stop before loading a model.
+model = Mock()
+model.feature_extractor.sampling_rate = 16000
+with patch('faster_whisper.transcribe.get_speech_timestamps', side_effect=StopIteration) as vad:
+    try:
+        WhisperModel.transcribe(model, audio, vad_filter=True)
+    except StopIteration:
+        pass
+    assert vad.call_count == 1 and vad.call_args.args[0] is audio
+""", str(SCRIPTS / "rthook_audio.py")],
+        check=True, timeout=60,
+    )
 
 
 def test_hardened_runtime_exceptions_stay_at_the_two_the_app_needs() -> None:

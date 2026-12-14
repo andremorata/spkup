@@ -11,7 +11,7 @@ tray/menu-bar icon), speak, release — the transcription lands in the clipboard
 Inference runs locally with [faster-whisper](https://github.com/SYSTRAN/faster-whisper);
 no cloud, no API key.
 
-- Single-process Python 3.12 app built on PyQt6 (tray, overlay, settings, clipboard).
+- Single-process Python 3.12 app built on PySide6 (tray, overlay, settings, clipboard).
 - Audio via `sounddevice` (PortAudio); hotkey via `pynput`; audio stays in memory as numpy arrays.
 - **Windows 11 x64** is the GPU-accelerated production baseline (NVIDIA CUDA/cuDNN bundled).
 - **macOS ARM64 / Apple Silicon** is CPU-oriented and additive — it must never regress the Windows baseline.
@@ -58,7 +58,7 @@ Build and install the packaged app locally: `scripts/build-macos.sh` or
 - `pynput` callbacks run on a background thread → cross to the main thread with
   `QMetaObject.invokeMethod(..., Qt.ConnectionType.QueuedConnection)`.
 - `QThread` workers (transcription, model download, update check/download) return results
-  **only** via `pyqtSignal`.
+  **only** via `Signal`.
 
 ## Testing rules
 

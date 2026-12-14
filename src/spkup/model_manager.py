@@ -3,7 +3,7 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 
-from PyQt6.QtCore import QThread, pyqtSignal
+from PySide6.QtCore import QThread, Signal
 
 from spkup.platform_support import model_cache_dir as platform_model_cache_dir
 from spkup.platform_support import uses_mlx_engine
@@ -110,9 +110,9 @@ def delete_model(model_size: str) -> bool:
 class _ModelDownloadWorker(QThread):
     """Downloads a Whisper model for this platform's engine in a background thread."""
 
-    progress = pyqtSignal(int)   # 0–100
-    finished = pyqtSignal()
-    error = pyqtSignal(str)
+    progress = Signal(int)   # 0–100
+    download_succeeded = Signal()
+    error = Signal(str)
 
     def __init__(self, model_size: str) -> None:
         super().__init__()
@@ -155,7 +155,7 @@ class _ModelDownloadWorker(QThread):
                     token=False,
                 )
                 self.progress.emit(100)
-                self.finished.emit()
+                self.download_succeeded.emit()
                 return
 
             total = len(files)
@@ -174,6 +174,6 @@ class _ModelDownloadWorker(QThread):
                 self.progress.emit(pct)
 
             self.progress.emit(100)
-            self.finished.emit()
+            self.download_succeeded.emit()
         except Exception as exc:
             self.error.emit(str(exc))

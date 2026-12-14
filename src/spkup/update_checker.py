@@ -8,7 +8,7 @@ import urllib.error
 import urllib.request
 from typing import Any
 
-from PyQt6.QtCore import QThread, pyqtSignal
+from PySide6.QtCore import QThread, Signal
 
 from spkup import __version__
 from spkup.platform_support import artifact_name, current_platform_tag
@@ -208,9 +208,9 @@ def fetch_available_update(
 
 
 class UpdateCheckWorker(QThread):
-    update_available = pyqtSignal(object)
-    no_update = pyqtSignal()
-    error = pyqtSignal(str)
+    update_available = Signal(object)
+    no_update = Signal()
+    error = Signal(str)
 
     def __init__(
         self,

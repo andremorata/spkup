@@ -38,6 +38,8 @@ jobs:
           python -m pip install -e ".[dev,build,gpu]"
 
       - name: Run test suite
+        env:
+          QT_QPA_PLATFORM: offscreen
         run: python -m pytest tests/ -v
 
       - name: Resolve packaging metadata
@@ -71,6 +73,8 @@ jobs:
 
           Copy-Item 'dist\spkup' $bundleDir -Recurse
           Compress-Archive -Path $bundleDir -DestinationPath $archivePath
+          python -m spkup.packaging_validation $archivePath
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload Windows frozen build artifact
         if: success()
@@ -119,6 +123,8 @@ jobs:
           python -m pip install -e ".[dev,build]"
 
       - name: Run test suite
+        env:
+          QT_QPA_PLATFORM: offscreen
         run: python -m pytest tests/ -v
 
       - name: Resolve packaging metadata
@@ -133,7 +139,8 @@ jobs:
 
       - name: Create versioned ZIP artifact
         run: |
-          scripts/package-macos.sh "${{ steps.package_meta.outputs.version }}"
+          name=$(scripts/package-macos.sh "${{ steps.package_meta.outputs.version }}")
+          python -m spkup.packaging_validation "dist/$name"
 
       - name: Upload macOS frozen build artifact
         if: success()

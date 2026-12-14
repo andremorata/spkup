@@ -9,7 +9,7 @@
 spkup is a single-process desktop application for Windows 11 x64 and Apple Silicon macOS. There is no server, no database, and no web frontend. Core transcription runs locally on the user's machine. The runtime network paths are the optional startup update check against GitHub Releases and the optional LLM post-processing call (off by default; a local server such as Ollama, or OpenAI).
 
 - **Runtime:** Python 3.12, single process
-- **GUI framework:** PyQt6 — tray icon, overlay widget, settings dialog, clipboard
+- **GUI framework:** PySide6 — tray icon, overlay widget, settings dialog, clipboard
 - **Inference:** runs on a QThread worker. Windows uses faster-whisper (CTranslate2) on CUDA. Apple Silicon uses mlx-whisper on the GPU, with faster-whisper's Silero VAD trimming silence first (`platform_support.uses_mlx_engine`)
 - **GPU runtime packaging:** Windows release bundles include NVIDIA CUDA/cuDNN wheel DLLs and fail packaging validation if critical DLLs are missing
 - **Audio:** sounddevice (PortAudio) — 16 kHz mono float32, stays in memory as numpy arrays
@@ -63,7 +63,7 @@ flowchart TD
 | `platform_support.py` | functions | Platform tags, path selection, platform-specific defaults, and feature capability gates |
 | `hotkey.py` | `HotkeyListener` | pynput keyboard listener; emits `recording_started` / `recording_stopped` on Qt main thread. On macOS with Accessibility granted, the same listener installs a `darwin_intercept` hook: while `dictating`, Esc and Return emit `cancel_requested` / `finish_requested` and are swallowed so the focused app never sees them. If macOS disables that active tap (`kCGEventTapDisabledByTimeout` / `ByUserInput`), the hook re-enables it. No second listener |
 | `recorder.py` | `AudioRecorder` | sounddevice stream; accumulates float32 chunks; exposes the live input loudness via `level()` (0..1, dB-mapped by `rms_to_level`); emits `recording_finished(np.ndarray)` |
-| `transcriber.py` | `Transcriber` | Facade; owns `_TranscriptionWorker` lifecycle; busy guard; emits `transcription_finished(str)` and `post_processing_failed(str)` |
+| `transcriber.py` | `Transcriber` | Owns the worker and guards against concurrent requests. Cancellation disconnects result and progress signals once and uses `QThread.finished` to clean up the discarded worker. Emits `transcription_finished(str)` and `post_processing_failed(str)` |
 | `transcriber.py` | `_TranscriptionWorker` | QThread worker; lazy model load; faster-whisper inference, or VAD + mlx-whisper on Apple Silicon; passes the vocabulary as `initial_prompt` (and `hotwords` on faster-whisper); then runs LLM post-processing (if enabled and the text has 15 words or more, announced by `post_processing_started`) and the replacements on the same thread; emits result or error. `warm_up(config)` loads Whisper, the VAD and the local LLM from a plain thread when recording starts |
 | `post_processing.py` | `post_process`, `apply_replacements` | OpenAI-compatible `POST {base_url}/chat/completions` via `urllib` (20 s timeout); returns the raw text on failure. Looks up the key for the normalized Base URL and rejects redirects. Whole-word, case-insensitive replacements |
 | `model_manager.py` | `ModelManager` | Cache dir management; `is_downloaded`; `repo_id` picks the CTranslate2 or MLX repo for the platform engine; `_ModelDownloadWorker` downloads public Hugging Face models anonymously. Package initialization disables Hub telemetry and implicit tokens before any Hub import |
@@ -73,6 +73,7 @@ flowchart TD
 | `clipboard.py` | `copy_to_clipboard`, `paste_clipboard` | `QApplication.clipboard().setText()` — Unicode-safe; `paste_clipboard` posts Cmd+V through pynput's `Controller` |
 | `app.py` | `App` | `QApplication` + `QSystemTrayIcon`; instantiates all components; wires all signals; owns tray click recording toggle, trigger suppression, and the single `_cancel_active_transcription` entry point that discards an in-progress transcription (used today by the hotkey/tray start-trigger routing during the transcribing state, and reserved for a future overlay cancel button) |
 | `settings_dialog.py` | `SettingsDialog` | Sidebar with pages of grouped rows: General (hotkey, microphone, playback mute, overlay position, start on login, updates), Transcription (model, device, compute type, idle unload), Vocabulary (vocabulary, replacements), AI Cleanup (LLM post-processing, OpenAI key written to `keyring`), on macOS Read Aloud (shortcut, ElevenLabs key written to `keyring`, ElevenLabs voice, system voice and speed, each list loaded only when its picker opens, and a Test voice button that runs a `_SpeechWorker`), and About (versions, release notes link, Check now / Update, which it asks `App` for through signals); reinitializes components on save |
+| `settings_workers.py` | `SettingsWorkers` | Keeps pending Settings workers alive across dialog openings. Blocks a second model download until the first worker finishes. |
 | `transcription_history.py` | `TranscriptionHistory` | Session-scoped in-memory store of the last 5 completed transcriptions |
 | `transcription_history.py` | `TranscriptionHistoryEntry` | Immutable history item with stable session-local id and text |
 | `transcription_history_window.py` | `TranscriptionHistoryWindow` | Non-modal recent-history window; previews entries and emits copy/delete requests |
@@ -87,7 +88,7 @@ flowchart TD
 | `updater.py` | `UpdateDownloadWorker`, `launch_staged_update` | Downloads confirmed release ZIPs and checks size and SHA-256; stages them (macOS: extracts the new `spkup.app` next to the installed one and checks the signer against the identities allowed by the installed version); launches the helper that swaps and restarts. Frozen builds only |
 | `sound_cues.py` | `play_cue` | Plays the bundled `resources/sounds/*.wav` cues asynchronously via NSSound (macOS) or winsound (Windows); never opens a PortAudio stream. `scripts/make_sounds.py` regenerates the WAVs |
 | `logging_setup.py` | `configure_logging` | Rotating file handler + stderr handler |
-| `packaging_validation.py` | functions / CLI | Validates frozen PyInstaller bundles contain the CUDA/cuDNN DLLs required for GPU transcription before release upload |
+| `packaging_validation.py` | functions / CLI | Checks Windows GPU runtime DLLs and verifies shared Qt libraries, plugins and notices in both ZIPs |
 | `__main__.py` | `main` | Entry point: repair missing standard streams in windowed builds, add bundled NVIDIA DLL directories to the Windows loader path, configure logging, create `App`, call `run()` |
 
 ---
@@ -137,7 +138,7 @@ AudioRecorder.recording_finished(audio: np.ndarray)
       → post_process() if post_processing_enabled and the text has ≥ 15 words (raw text on failure)
         → post_processing_started → OverlayWidget.show_state(POLISHING)
       → apply_replacements()
-      → finished(text)
+      → result_ready(text)
 
 Transcriber.transcription_finished(text: str)
   → copy_to_clipboard(text)
@@ -201,14 +202,25 @@ Startup update check
 | PortAudio callback thread | `AudioRecorder._audio_callback`: appends chunks and writes the latest level float | Plain attribute writes only; the main thread reads them. No Qt calls |
 | pynput listener thread | `HotkeyListener._on_press` / `_on_release`, and `_intercept_dictation_keys` on macOS | `QMetaObject.invokeMethod` with `QueuedConnection` → main thread |
 | Warm-up thread (`threading.Thread`, daemon) | `transcriber.warm_up`: Whisper load (plus a 1 s dummy MLX pass), Silero VAD, a 1-token request to the local LLM | No signals; it only fills module caches. `_model_load_lock` serializes it with model loads and MLX inference in the worker |
-| `_TranscriptionWorker` (QThread) | Whisper inference, then the optional LLM HTTP call, `keyring` read and replacements | `pyqtSignal` → main thread |
-| `_SpeechWorker` (QThread) | ElevenLabs streaming request and PCM playback, or the `say` subprocess | `pyqtSignal` (`notice`) → main thread; stopped through a `threading.Event`, closing the HTTP response and terminating `say` |
-| `_ModelDownloadWorker` (QThread) | HuggingFace model download | `pyqtSignal` → main thread |
-| `UpdateCheckWorker` (QThread) | GitHub Releases metadata request | `pyqtSignal` → main thread |
-| `UpdateDownloadWorker` (QThread) | Confirmed release ZIP download | `pyqtSignal` → main thread |
+| `_TranscriptionWorker` (QThread) | Whisper inference, then the optional LLM HTTP call, `keyring` read and replacements | `Signal` → main thread |
+| `_SpeechWorker` (QThread) | ElevenLabs streaming request and PCM playback, or the `say` subprocess | `Signal` (`notice`) → main thread; stopped through a `threading.Event`, closing the HTTP response and terminating `say` |
+| `_ModelDownloadWorker` (QThread) | HuggingFace model download | `Signal` → main thread |
+| `UpdateCheckWorker` (QThread) | GitHub Releases metadata request | `Signal` → main thread |
+| `UpdateDownloadWorker` (QThread) | Confirmed release ZIP download | `Signal` → main thread |
 | updater helper process | Wait for the frozen app to exit; Windows extracts the ZIP and starts the new exe, macOS swaps `spkup.app` and rolls back if it does not start | Separate PowerShell (Windows) or bash (macOS) process |
 
 **Rule:** No `QWidget` or `QApplication` method is ever called from a non-Qt thread.
+
+Settings disconnects UI callbacks on close and hands running voice and model download
+workers to a process-wide owner. Its queued `QThread.finished` slot releases them on
+the Qt thread. Voice preview sets its stop flag immediately. Closing the buffered
+HTTP response and calling `terminate()` on a cancelled model download can each
+block, so these calls run on daemon threads. The voice list ignores interrupted results.
+
+After `aboutToQuit` cleanup and the return of `QApplication.exec()`, pending Settings
+workers share a 500 ms shutdown deadline. If one is still running, the app logs a
+warning and calls `os._exit` with Qt's exit code. This fallback skips Python finalizers
+to avoid destroying a running `QThread` during interpreter teardown.
 
 ---
 
@@ -252,6 +264,8 @@ On macOS, new entries use the fixed accounts `openai-api-key-v2` and `elevenlabs
 
 Confirmed removal disables both macOS accounts immediately in the running configuration and on disk, even if the user cancels Settings or changes microphones afterward. For each entry macOS refuses to delete, spkup attempts to overwrite the value with `spkup:removed` and checks the result by reading it back without interaction. This marker is never used as a credential. Settings names each remaining entry for manual removal in Keychain Access and warns that the key might remain if verification failed. Only a verified new key reactivates the `-v2` account across restarts.
 
+Save and Cancel clear the password fields. The dialog and its model download progress window can be released while cancelled requests finish in the background.
+
 Windows keeps the existing credential account. Saving a new or reused key replaces its value with the key and Base URL together and clears the legacy approval. Versions through 0.8.0 expect only the key, so users who downgrade after this change must enter it again.
 
 The recorder releases its chunks once it hands off the combined audio array. The transcriber releases its retry copy after success or cancellation and retains it after a failed transcription for **Retry last transcription**.
@@ -263,6 +277,7 @@ The recorder releases its chunks once it hands off the combined audio array. The
 | Date | Decision | Rationale |
 | --- | --- | --- |
 | 2026-04-01 | Audio stays as numpy arrays, never written to disk | Simplicity; faster-whisper accepts arrays directly |
+| 2026-12-14 | Use shared PySide6 Essentials and omit PyAV in both ZIPs | Qt Core, Gui and Widgets cover the UI. The array path bypasses file decoding. A runtime hook satisfies the unconditional import in faster-whisper, including when macOS imports its VAD. Worker success signals are distinct from QThread.finished, which also fires on failure. |
 | 2026-04-01 | `language=None` for auto-detect | Best PT+EN code-switching support |
 | 2026-04-01 | Lazy model load on first transcription | Avoid consuming VRAM at startup |
 | 2026-04-01 | pynput over `keyboard` lib | Distinct press/release callbacks; no admin required |
@@ -279,7 +294,7 @@ The recorder releases its chunks once it hands off the combined audio array. The
 | 2026-12-02 | Settings checks macOS Keychain attributes on open. A feature reads its key on first use with interaction disabled | Reading both values on open used to trigger two password prompts after a signature change. The login keychain pins each self-signed build’s `cdhash` (see [packaging §7](packaging-release.md#7-macos-signing-and-notarization)). A disposable keychain outside `~/Library/Keychains` allowed cross-build reads with the same certificate. Inside that directory, the first build could read and delete its own `-v2` entry in a fresh process. The second could read attributes but got `errSecAuthFailed` for both values. With keyring 25.7.0, re-entering the `-v2` key let the second build verify it and read it after restart. Only the creator could delete it. Developer ID upgrades still need verification. |
 | 2026-12-02 | macOS self-update swaps `spkup.app` in place and verifies with the GitHub asset digest; release builds sign with a stable self-signed identity | TCC stores the designated requirement. Ad hoc builds pin a per-build `cdhash`, so every update dropped the Accessibility and Input Monitoring grants. A self-signed certificate pins `identifier + certificate leaf`, which every build signed with it satisfies; a paid Developer ID is not needed for that. Through 0.7.1 the updater refused any other signer. The bridge release also accepts the designated Developer ID. Once on Developer ID, spkup requires it for later updates. GitHub's per-asset `digest` gives a SHA-256 without a separate checksum file |
 | 2026-12-02 | macOS start on login through `SMAppService.mainAppService`, loaded with pyobjc-core (`objc.loadBundle`), not a LaunchAgent | Tested with an ad-hoc signed, non-notarized PyInstaller bundle: register returns success, status becomes Enabled and Background Task Management lists it as enabled. It shows in System Settings → Login Items, where the user can turn it off, and the status call reports that. No new dependency. A source run is not an app bundle, so the control is disabled there |
-| 2026-12-14 | macOS 14.4 minimum, with two MLX builds in the app | PyQt6 sets 14.4. The macOS 14 MLX runs everywhere but takes about twice as long on an M5, so the macOS 26 build ships too and `scripts/rthook_mlx.py` picks one. Cost: about 45 MB in the ZIP |
+| 2026-12-14 | macOS 14.4 minimum, with two MLX builds in the app | The Mac uses PySide6 Essentials 6.9.3 to preserve the 14.4 floor. The macOS 14 MLX runs everywhere but takes about twice as long on an M5, so the macOS 26 build ships too and `scripts/rthook_mlx.py` picks one. Cost: about 45 MB in the ZIP |
 | 2026-12-14 | Move macOS releases to Developer ID through one self-signed bridge release; notarized ZIPs get another name | 0.7.1 refuses any signer but its own, so it must skip notarized builds and update to a version that knows both identities. The name is the only thing it looks at before the download |
 | 2026-12-14 | No `numba` in the macOS app | It tries out generated machine code on import, and the hardened runtime kills the app for that. Only the word timestamps of `mlx_whisper` use it, and spkup does not ask for them |
 | 2026-05-27 | Add macOS ARM64 support without migrating Windows baseline | Platform abstractions preserve Windows paths, artifacts, CUDA validation, and auto-update apply while adding CPU-oriented Apple Silicon runtime and packaging |

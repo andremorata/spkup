@@ -56,7 +56,7 @@ import_identity() {
   echo "Identities in the CI keychain (names and hashes only):"
   security find-identity "$keychain"
   sign_as="$(security find-identity "$keychain" \
-    | awk -v name="$3" 'index($0, name) { print $2; exit }')"
+    | awk -v name="$3" '!found && index($0, name) { print $2; found=1 }')"
   if [ -z "$sign_as" ]; then
     echo "error: the .p12 holds no \"$3\" identity (certificate plus private key)." >&2
     exit 1
@@ -134,7 +134,7 @@ elif [ "${CI:-}" = true ]; then
   # A release without the stable identity would cost every user their grants.
   echo "error: MACOS_SIGNING_P12_BASE64 is empty in CI; refusing to ship an ad hoc build." >&2
   exit 1
-elif security find-identity -p codesigning | grep -Fq "\"$identity\""; then
+elif security find-identity -p codesigning | grep -F "\"$identity\"" >/dev/null; then
   sign_app "$identity"
 else
   echo "warning: no \"$identity\" identity; using an ad hoc signature." >&2

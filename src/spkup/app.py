@@ -1,14 +1,15 @@
 import dataclasses
 import logging
+import os
 import sys
 import threading
 import time
 from pathlib import Path
 from typing import cast
 
-from PyQt6.QtCore import Qt, QRectF, QTimer, QObject, QUrl, pyqtSignal
-from PyQt6.QtGui import QAction, QActionGroup, QColor, QCursor, QDesktopServices, QIcon, QPainter, QPixmap
-from PyQt6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
+from PySide6.QtCore import Qt, QRectF, QTimer, QObject, QUrl, Signal
+from PySide6.QtGui import QAction, QActionGroup, QColor, QCursor, QDesktopServices, QIcon, QPainter, QPixmap
+from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
 
 from spkup.accessibility import (
     focused_text_rect,
@@ -38,6 +39,7 @@ from spkup.platform_support import is_macos, supports_playback_mute
 from spkup.playback_mute import PlaybackMuteController
 from spkup.read_aloud import ReadAloud
 from spkup.recorder import AudioRecorder
+from spkup.settings_workers import settings_workers
 from spkup.sound_cues import play_cue
 from spkup.transcription_history import TranscriptionHistory
 from spkup.transcription_history_window import TranscriptionHistoryWindow
@@ -100,7 +102,7 @@ def _make_tray_icon(color: str | None = None) -> QIcon:
 
 
 class App(QObject):
-    _session_ready = pyqtSignal()
+    _session_ready = Signal()
 
     def __init__(self):
         super().__init__()
@@ -286,6 +288,7 @@ class App(QObject):
             dlg.exec()
         finally:
             self._settings_dialog = None
+            dlg.dispose()
 
     def _on_settings_saved(self, new_config: AppConfig) -> None:
         old = self._config
@@ -1128,4 +1131,10 @@ class App(QObject):
             read_aloud.shutdown()
 
     def run(self) -> int:
-        return self._app.exec()
+        code = self._app.exec()
+        if not settings_workers().drained_on_exit():
+            # aboutToQuit cleanup has run. Destroying a running QThread during
+            # interpreter teardown would abort, even for a blocked HTTP read.
+            _log.warning("Exiting with unfinished Settings workers")
+            os._exit(code)
+        return code

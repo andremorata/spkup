@@ -104,6 +104,8 @@ jobs:
           cache: pip
 
       - name: Install dependencies and run test suite
+        env:
+          QT_QPA_PLATFORM: offscreen
         shell: pwsh
         run: |
           python -m pip install --upgrade pip
@@ -146,6 +148,8 @@ jobs:
           }
 
           Compress-Archive -Path $dstBundle -DestinationPath $archivePath -CompressionLevel Optimal
+          python -m spkup.packaging_validation $archivePath
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not (Test-Path $archivePath)) {
             throw "Expected release archive at $archivePath"
           }
@@ -185,6 +189,8 @@ jobs:
           cache: pip
 
       - name: Install dependencies and run test suite
+        env:
+          QT_QPA_PLATFORM: offscreen
         shell: bash
         run: |
           python -m pip install --upgrade pip
@@ -216,6 +222,7 @@ jobs:
         run: |
           set -euo pipefail
           name="$(scripts/package-macos.sh "${{ needs.prepare-nightly.outputs.version }}")"
+          python -m spkup.packaging_validation "dist/$name"
           echo "archive_name=$name" >> "$GITHUB_OUTPUT"
 
       - name: Upload macOS nightly artifact

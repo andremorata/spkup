@@ -42,6 +42,7 @@ No APM, no distributed tracing, no metrics dashboards.
 | Event | Level | Module |
 | --- | --- | --- |
 | App started | INFO | `__main__` |
+| Settings workers still running after the shared 500 ms shutdown deadline | WARNING | `app` |
 | Config loaded / created | INFO | `config` |
 | Hotkey listener started | INFO | `hotkey` |
 | Recording started | DEBUG | `hotkey` |
@@ -105,4 +106,4 @@ Useful filters:
 
 ## Unhandled exceptions
 
-`__main__._bootstrap` replaces `sys.excepthook`, so an exception that escapes a Qt slot is logged as CRITICAL `Unhandled exception` with the traceback instead of PyQt6 calling `qFatal()` and aborting the app. The app keeps running; check the log for the traceback.
+`__main__._bootstrap` replaces `sys.excepthook` so that exceptions escaping Qt slots appear in the log as CRITICAL `Unhandled exception` with the traceback.

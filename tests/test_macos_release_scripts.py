@@ -24,7 +24,11 @@ FAKES = {
         case "$1" in
           find-identity) [ "${IDENTITIES:-yes}" = yes ] || exit 0
             echo '  1) AAAA "Developer ID Application: Someone (PUPM94MU32)"'
-            echo '  2) BBBB "spkup Code Signing"' ;;
+            echo '  2) BBBB "spkup Code Signing"'
+            if [ -n "${MANY_IDENTITIES:-}" ]; then
+              # Exceed the pipe buffer so an early reader exit reliably breaks the writer.
+              awk 'BEGIN { for (i=3; i<10000; i++) print i ") CCCC Developer ID Application: Other" }'
+            fi ;;
         esac""",
     "codesign": """
         case "$1" in
@@ -104,7 +108,9 @@ def test_sign_without_developer_id_uses_the_self_signed_identity_and_says_so(run
 
 
 def test_sign_with_developer_id_signs_every_binary_and_notarizes(run) -> None:
-    result, calls = run("sign-macos.sh", "dist/spkup.app", TEAM="PUPM94MU32", **DEVELOPER_ID)
+    result, calls = run(
+        "sign-macos.sh", "dist/spkup.app", TEAM="PUPM94MU32", MANY_IDENTITIES="1", **DEVELOPER_ID
+    )
 
     assert result.returncode == 0, result.stderr
     binaries, app = _signatures(calls)
@@ -137,6 +143,13 @@ def test_sign_fails_when_notarization_does(run, failure) -> None:
 
     assert result.returncode != 0
     assert not any("BBBB" in call for call in _signatures(calls))
+
+
+def test_local_sign_reads_all_identities_before_selecting_the_certificate(run) -> None:
+    result, calls = run("sign-macos.sh", "dist/spkup.app", MANY_IDENTITIES="1")
+
+    assert result.returncode == 0, result.stderr
+    assert "--sign spkup Code Signing " in _signatures(calls)[0]
 
 
 def test_local_sign_without_an_identity_is_ad_hoc(run) -> None:

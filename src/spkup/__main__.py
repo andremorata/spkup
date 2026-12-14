@@ -105,8 +105,7 @@ def _use_bundled_ca_certificates() -> None:
 
 
 def _log_unhandled_exception(exc_type, exc, tb) -> None:
-    """Log instead of aborting: PyQt6 calls qFatal() for a slot exception unless
-    ``sys.excepthook`` is replaced, which kills the whole tray app."""
+    """Keep tracebacks from Qt slots visible in windowed builds."""
     if issubclass(exc_type, KeyboardInterrupt):
         sys.__excepthook__(exc_type, exc, tb)
         return

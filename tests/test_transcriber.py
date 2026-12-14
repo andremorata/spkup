@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import numpy as np
-from PyQt6.QtWidgets import QApplication
+import pytest
+from PySide6.QtWidgets import QApplication
 
 from spkup.config import AppConfig
 from spkup.transcriber import (
@@ -195,6 +197,43 @@ def test_cancel_active_returns_false_without_running_worker() -> None:
     assert t.cancel_active() is False
 
 
+@pytest.mark.filterwarnings("error::RuntimeWarning")
+def test_replacement_finishes_before_cancelled_worker_cleanup(monkeypatch) -> None:
+    started = threading.Event()
+    release = threading.Event()
+    errors = []
+    monkeypatch.setattr(sys, "excepthook", lambda _type, exc, _tb: errors.append(exc))
+
+    def fake_transcription(worker):
+        if not started.is_set():
+            started.set()
+            release.wait(5)
+            return "discarded"
+        return "replacement"
+
+    monkeypatch.setattr(_TranscriptionWorker, "_run_transcription", fake_transcription)
+    t = Transcriber(AppConfig())
+    emitted = []
+    t.transcription_finished.connect(emitted.append)
+    audio = np.zeros(100, dtype=np.float32)
+    t.transcribe(audio)
+    first = t._worker
+    try:
+        assert started.wait(5)
+        assert t.cancel_active()
+        t.transcribe(audio)
+        assert t._worker.wait(5000)
+    finally:
+        release.set()
+        assert first.wait(5000)
+
+    # Deliver the replacement result before the queued cleanup for the old job.
+    _qapp.processEvents()
+    assert not errors
+    assert emitted == ["replacement"]
+    assert not t._detached_workers
+
+
 def test_cancel_active_discards_late_success() -> None:
     t = Transcriber(AppConfig())
     emitted: list[str] = []
@@ -340,7 +379,7 @@ def test_mlx_engine_receives_vocabulary_prompt(monkeypatch) -> None:
 def _run_worker_with(config: AppConfig, raw: str) -> list[str]:
     worker = _TranscriptionWorker(np.zeros(1600, dtype=np.float32), "tiny", "cpu", "int8", config)
     emitted: list[str] = []
-    worker.finished.connect(emitted.append)
+    worker.result_ready.connect(emitted.append)
     with patch.object(worker, "_run_transcription", return_value=raw):
         worker.run()
     return emitted
@@ -416,7 +455,7 @@ def test_worker_reports_post_processing_failure(monkeypatch) -> None:
     failures: list[str] = []
     emitted: list[str] = []
     worker.post_processing_failed.connect(failures.append)
-    worker.finished.connect(emitted.append)
+    worker.result_ready.connect(emitted.append)
 
     def fail(text, _config, on_error):
         on_error("HTTP 400: Unsupported parameter: 'reasoning_effort'")

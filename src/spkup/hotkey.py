@@ -5,7 +5,7 @@ import time
 
 from threading import Lock
 
-from PyQt6.QtCore import QMetaObject, QObject, Qt, pyqtSignal, pyqtSlot
+from PySide6.QtCore import QMetaObject, QObject, Qt, Signal, Slot
 from pynput import keyboard
 
 from spkup.platform_support import is_macos
@@ -76,10 +76,10 @@ def parse_hotkey(hotkey_str: str) -> tuple[set[str], str]:
 
 
 class HotkeyListener(QObject):
-    recording_started = pyqtSignal()
-    recording_stopped = pyqtSignal()
-    cancel_requested = pyqtSignal()
-    finish_requested = pyqtSignal()
+    recording_started = Signal()
+    recording_stopped = Signal()
+    cancel_requested = Signal()
+    finish_requested = Signal()
     _TAP_THRESHOLD = 0.3
 
     def __init__(self, hotkey_str: str, *, capture_dictation_keys: bool = False):
@@ -245,19 +245,19 @@ class HotkeyListener(QObject):
             QMetaObject.invokeMethod(self, slot, Qt.ConnectionType.QueuedConnection)
         return None
 
-    @pyqtSlot()
+    @Slot()
     def _emit_cancel(self) -> None:
         self.cancel_requested.emit()
 
-    @pyqtSlot()
+    @Slot()
     def _emit_finish(self) -> None:
         self.finish_requested.emit()
 
-    @pyqtSlot()
+    @Slot()
     def _emit_started(self) -> None:
         self.recording_started.emit()
 
-    @pyqtSlot()
+    @Slot()
     def _emit_stopped(self) -> None:
         self.recording_stopped.emit()
 

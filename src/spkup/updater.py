@@ -14,7 +14,7 @@ from textwrap import dedent
 import urllib.error
 import urllib.request
 
-from PyQt6.QtCore import QThread, pyqtSignal
+from PySide6.QtCore import QThread, Signal
 
 from spkup import __version__
 from spkup.platform_support import (
@@ -446,8 +446,8 @@ def launch_staged_update(
 
 
 class UpdateDownloadWorker(QThread):
-    download_finished = pyqtSignal(object, object)
-    error = pyqtSignal(str)
+    download_finished = Signal(object, object)
+    error = Signal(str)
 
     def __init__(self, update: UpdateInfo) -> None:
         super().__init__()

@@ -11,14 +11,15 @@ Covers:
 from __future__ import annotations
 
 import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import numpy as np
 import pytest
-from PyQt6.QtCore import QCoreApplication
-from PyQt6.QtWidgets import QApplication
+from PySide6.QtCore import QCoreApplication
+from PySide6.QtWidgets import QApplication
 
 from spkup.config import AppConfig
 from spkup.transcriber import (
@@ -163,6 +164,24 @@ def _run_transcription_through_transcriber(transcriber: Transcriber, tmp_path: P
         _flush_events()
 
     return results, created
+
+
+def test_worker_delivers_one_result_on_main_thread(tmp_path, monkeypatch):
+    transcriber = Transcriber(_make_config(0))
+    threads = []
+    original = transcriber._on_worker_finished
+
+    def on_finished(job_id, text):
+        threads.append(threading.current_thread())
+        original(job_id, text)
+
+    monkeypatch.setattr(transcriber, "_on_worker_finished", on_finished)
+    unload_cached_model()
+    results, _ = _run_transcription_through_transcriber(transcriber, tmp_path)
+    assert results == ["hello"]
+    assert threads == [threading.main_thread()]
+    assert transcriber._worker is None
+    unload_cached_model()
 
 
 def test_idle_timer_not_started_when_disabled(tmp_path):

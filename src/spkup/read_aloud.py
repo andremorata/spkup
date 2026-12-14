@@ -25,13 +25,14 @@ import time
 import urllib.parse
 import urllib.request
 
-from PyQt6.QtCore import QObject, QThread, QTimer, pyqtSignal
+from PySide6.QtCore import QObject, QThread, QTimer, Signal
 
 from spkup.accessibility import is_accessibility_trusted, request_accessibility_trust
 from spkup.config import AppConfig
 from spkup.hotkey import _MACOS_ANSI_VK, parse_hotkey
 from spkup.keychain import api_key_accounts, get_first_secret, key_read_warning
 from spkup.post_processing import request_error
+from spkup.settings_workers import settings_workers
 from spkup.speech_text import normalize_pt_br
 
 _log = logging.getLogger(__name__)
@@ -135,8 +136,8 @@ def list_elevenlabs_voices(api_key: str) -> list[tuple[str, str]]:
 class VoiceListWorker(QThread):
     """Fetches the ElevenLabs voice list off the Qt main thread."""
 
-    loaded = pyqtSignal(list)  # [(voice_id, name)]
-    failed = pyqtSignal(str)
+    loaded = Signal(list)  # [(voice_id, name)]
+    failed = Signal(str)
 
     def __init__(self, api_key: str) -> None:
         super().__init__()
@@ -144,8 +145,12 @@ class VoiceListWorker(QThread):
 
     def run(self) -> None:
         try:
-            self.loaded.emit(list_elevenlabs_voices(self._api_key))
+            voices = list_elevenlabs_voices(self._api_key)
+            if not self.isInterruptionRequested():
+                self.loaded.emit(voices)
         except Exception as exc:
+            if self.isInterruptionRequested():
+                return
             reason = request_error(exc)
             _log.warning("Could not list ElevenLabs voices: %s", reason)
             self.failed.emit(reason)
@@ -221,7 +226,7 @@ def _restore_pasteboard(pasteboard, snapshot: list[dict]) -> None:
 
 
 class _SpeechWorker(QThread):
-    notice = pyqtSignal(str)
+    notice = Signal(str)
 
     def __init__(
         self, text: str, api_key: str | None, started_at: float, config: AppConfig | None = None
@@ -236,16 +241,23 @@ class _SpeechWorker(QThread):
         self._response = None
 
     def stop(self) -> None:
+        if self._stopped.is_set():
+            return
         self._stopped.set()
         process = self._process
         if process is not None and process.poll() is None:
             process.terminate()
         response = self._response
         if response is not None:
-            try:
-                response.close()  # unblocks a pending read
-            except Exception:
-                pass
+            # BufferedReader.close can wait for a read holding the buffer lock.
+            threading.Thread(target=self._close_response, args=(response,), daemon=True).start()
+
+    @staticmethod
+    def _close_response(response) -> None:
+        try:
+            response.close()
+        except Exception:
+            pass
 
     def run(self) -> None:
         if self._api_key:
@@ -280,7 +292,11 @@ class _SpeechWorker(QThread):
         )
         with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
             self._response = response
+            if self._stopped.is_set():
+                return
             first = response.read1(8192)
+            if self._stopped.is_set():
+                return
             if not first:
                 raise ValueError("empty audio stream")
             with sd.RawOutputStream(samplerate=SAMPLE_RATE, channels=1, dtype="int16") as out:
@@ -331,7 +347,7 @@ class _SpeechWorker(QThread):
 class ReadAloud(QObject):
     """Toggle reading the current selection aloud. Lives on the Qt main thread."""
 
-    notice = pyqtSignal(str)
+    notice = Signal(str)
 
     def __init__(self, hotkey: str, config: AppConfig | None = None) -> None:
         super().__init__()
@@ -376,7 +392,7 @@ class ReadAloud(QObject):
             NSEvent.removeMonitor_(self._monitor)
             self._monitor = None
         if self._worker is not None:
-            self._worker.wait(2000)
+            settings_workers().retain(self._worker)
 
     def _on_key_down(self, event) -> None:
         try:

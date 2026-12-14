@@ -1,12 +1,28 @@
 import sys
+import threading
 
-from PyQt6.QtCore import Qt, QEvent
-from PyQt6.QtGui import QKeyEvent
-from PyQt6.QtWidgets import QApplication
+from PySide6.QtCore import Qt, QEvent
+from PySide6.QtGui import QKeyEvent
+from PySide6.QtWidgets import QApplication
+from pynput import keyboard
 
+from spkup.hotkey import HotkeyListener
 from spkup.settings_dialog import HotkeyEdit
 
 _qapp: QApplication = QApplication.instance() or QApplication(sys.argv[:1])  # type: ignore[assignment]
+
+
+def test_background_hotkey_queues_signal_on_qt_thread():
+    listener = HotkeyListener("space")
+    delivered = []
+    listener.recording_started.connect(lambda: delivered.append(threading.current_thread()))
+    thread = threading.Thread(target=listener._on_press, args=(keyboard.Key.space,))
+    thread.start()
+    thread.join(timeout=2)
+    assert not thread.is_alive()
+    assert not delivered
+    _qapp.processEvents()
+    assert delivered == [threading.main_thread()]
 
 
 def _press(edit: HotkeyEdit, key: Qt.Key, modifiers: Qt.KeyboardModifier) -> None:

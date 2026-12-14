@@ -1,4 +1,5 @@
-PyQt6>=6.6
+PySide6-Essentials==6.9.3; sys_platform == "darwin"
+PySide6-Essentials==6.12.1; sys_platform != "darwin"
 faster-whisper>=1.0
 sounddevice>=0.4
 pynput>=1.7

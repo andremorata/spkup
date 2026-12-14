@@ -5,7 +5,7 @@ from unittest.mock import patch
 import pytest
 import sys
 
-from PyQt6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication
 
 from spkup.model_manager import (
     ModelNotFoundError,
@@ -117,9 +117,10 @@ def test_ensure_std_streams_replaces_none(monkeypatch):
     assert sys.stderr is not None
     assert hasattr(sys.stdout, "write")
     assert hasattr(sys.stderr, "write")
-    # Writing must not raise.
-    sys.stdout.write("ok")
-    sys.stderr.write("ok")
+    # Close both temporary streams before pytest restores its capture handles.
+    with sys.stdout, sys.stderr:
+        sys.stdout.write("ok")
+        sys.stderr.write("ok")
 
 
 def test_model_download_worker_disables_progress_bars(tmp_path, monkeypatch):
@@ -163,7 +164,7 @@ def test_model_download_worker_disables_progress_bars(tmp_path, monkeypatch):
     finished: list[bool] = []
     progress_values: list[int] = []
     worker.error.connect(lambda msg: errors.append(msg))  # type: ignore[attr-defined]
-    worker.finished.connect(lambda: finished.append(True))  # type: ignore[attr-defined]
+    worker.download_succeeded.connect(lambda: finished.append(True))  # type: ignore[attr-defined]
     worker.progress.connect(lambda v: progress_values.append(v))  # type: ignore[attr-defined]
 
     worker.run()
@@ -211,7 +212,7 @@ def test_model_download_worker_falls_back_to_snapshot(tmp_path, monkeypatch):
     errors: list[str] = []
     finished: list[bool] = []
     worker.error.connect(lambda msg: errors.append(msg))  # type: ignore[attr-defined]
-    worker.finished.connect(lambda: finished.append(True))  # type: ignore[attr-defined]
+    worker.download_succeeded.connect(lambda: finished.append(True))  # type: ignore[attr-defined]
 
     worker.run()
 
@@ -240,6 +241,23 @@ def test_hub_privacy_flags_are_set_before_hub_import(tmp_path, monkeypatch):
 
 
 # ---------- format_model_size ------------------------------------------------
+
+
+def test_failed_download_never_emits_success(monkeypatch):
+    def fail(_size):
+        raise OSError("cannot create model directory")
+
+    monkeypatch.setattr("spkup.model_manager.model_path", fail)
+    from spkup.model_manager import _ModelDownloadWorker
+
+    worker = _ModelDownloadWorker("tiny")
+    events = []
+    worker.download_succeeded.connect(lambda: events.append("success"))
+    worker.error.connect(events.append)
+    worker.start()
+    assert worker.wait(5000)
+    _qapp.processEvents()
+    assert events == ["cannot create model directory"]
 
 
 def test_format_model_size_returns_mb_for_small_models():

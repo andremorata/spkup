@@ -1,4 +1,24 @@
+import gc
+import weakref
+
+from PySide6.QtWidgets import QApplication
+
 from spkup.transcription_history import TranscriptionHistory
+from spkup.transcription_history_window import TranscriptionHistoryWindow
+
+
+def test_history_window_is_released_with_its_owner():
+    app = QApplication.instance() or QApplication([])
+    window = TranscriptionHistoryWindow()
+    window.set_entries([TranscriptionHistory().add("sample")])
+    copied = []
+    window.copy_requested.connect(copied.append)
+    window._list_widget.itemDoubleClicked.emit(window._list_widget.item(0))
+    assert copied == ["sample"]
+    ref = weakref.ref(window)
+    del window
+    gc.collect()
+    assert ref() is None
 
 
 def test_add_and_list_one_item():
