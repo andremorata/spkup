@@ -11,6 +11,7 @@ conversion script, which spkup never runs.
 The bundle carries two builds of MLX: see scripts/rthook_mlx.py.
 """
 
+import os
 import sys
 from pathlib import Path
 
@@ -23,6 +24,14 @@ sys.path[:0] = [str(src_root), str(project_root / "scripts")]
 
 from spkup import __version__
 from third_party_licenses import license_entries
+
+# SPKUP_SMOKE_BUILD=1 builds spkup-smoke.app instead: same contents, another entry point and
+# bundle id. See docs/testing.md before running it.
+smoke = os.environ.get("SPKUP_SMOKE_BUILD") == "1"
+entry_point = (
+    project_root / "scripts" / "smoke_frozen.py" if smoke else src_root / "spkup" / "__main__.py"
+)
+app_name = "spkup-smoke" if smoke else "spkup"
 
 spkup_datas, spkup_binaries, spkup_hiddenimports = collect_all("spkup")
 fw_datas, fw_binaries, fw_hiddenimports = collect_all("faster_whisper")
@@ -52,7 +61,7 @@ hiddenimports = (
 )
 
 a = Analysis(
-    [str(src_root / "spkup" / "__main__.py")],
+    [str(entry_point)],
     pathex=[str(src_root)],
     binaries=binaries,
     datas=datas,
@@ -79,7 +88,7 @@ exe = EXE(
     pyz,
     a.scripts,
     [],
-    name="spkup",
+    name=app_name,
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -97,14 +106,14 @@ coll = COLLECT(
     a.datas,
     strip=False,
     upx=False,
-    name="spkup",
+    name=app_name,
 )
 
 app = BUNDLE(
     coll,
-    name="spkup.app",
+    name=f"{app_name}.app",
     icon=str(src_root / "spkup" / "resources" / "spkup.icns"),
-    bundle_identifier="dev.andremorata.spkup",
+    bundle_identifier=f"dev.andremorata.{app_name}",
     info_plist={
         "CFBundleName": "spkup",
         "CFBundleDisplayName": "spkup",

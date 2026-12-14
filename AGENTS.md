@@ -68,6 +68,22 @@ Build and install the packaged app locally: `scripts/build-macos.sh` or
   `docs/testing.md` for the unit-vs-manual split and the per-module manual checklist.
 - Exempt from new tests: docs, comments, renames, formatting, config-only tweaks.
 
+### Running a frozen app (read before you run one)
+
+A frozen test app froze the maintainer's 128 GB Mac twice on 2026-12-14. These rules are mandatory:
+
+- Never swap the entry point of a frozen app for a script that does not call
+  `multiprocessing.freeze_support()` first. Without it the app starts itself over and over.
+  `tests/test_frozen_entrypoints.py` checks the two allowed entry points.
+- Run a frozen app only through `scripts/run_limited.py`, which caps time, processes and memory
+  and kills the whole process tree.
+- The timeout of your tool does not end the process. It may keep running in the background.
+- If the machine freezes or restarts during a test, that test is the suspect until proven
+  otherwise. Do not repeat it without the maintainer's approval. Running out of memory leaves no
+  `.panic` file, so finding none proves nothing.
+
+Details and commands: `docs/testing.md`, "Frozen app smoke test".
+
 ## Keep docs in sync
 
 When you change code, update the doc that owns that concern in the same session:
