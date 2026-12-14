@@ -64,7 +64,11 @@ The macOS ARM64 release artifact is additive and does not replace the Windows ba
 
 ### Minimum macOS
 
-The floor is 14.4. Qt 6.12 declares `minos 14.4`. `LSMinimumSystemVersion` in `spkup-macos.spec` says so, and Finder refuses to open the app on an older macOS. `scripts/check_macos_minos.py` reads the `minos` of every binary in the bundle and fails the CI build when one needs a newer macOS than the app declares.
+The floor is 14.4. `LSMinimumSystemVersion` in `spkup-macos.spec` says so, and Finder refuses to open the app on an older macOS. `scripts/check_macos_minos.py` reads the `minos` of every binary in the bundle and fails the CI build when one needs a newer macOS than the app declares.
+
+The macOS wheel tag alone is insufficient. The PySide6 6.12.1 bindings require macOS 26
+even though the Qt framework declares 14.4. Shiboken 6.10 and 6.11 require 15. The Mac
+therefore uses 6.9.3, whose arm64 bindings declare 12. Windows uses 6.12.1.
 
 The app carries two builds of the same MLX version. The macOS 14 one runs everywhere. The macOS 26 one also uses the neural accelerators of the M5 GPU. `scripts/rthook_mlx.py` is the only place that chooses: macOS 26.2 or later gets the fast one, and if it does not load, the app uses the other and logs a warning. Measured on an M5 Max with `large-v3-turbo`, the macOS 14 build takes 0.39 s instead of 0.18 s for a 4 s phrase, with the same text. The second build adds about 45 MB to the ZIP.
 

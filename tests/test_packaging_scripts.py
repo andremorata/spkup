@@ -162,6 +162,17 @@ def test_disallow_gpl_dependency_even_with_license_text(monkeypatch, tmp_path, l
         third_party_licenses.license_entries([("example", str(tmp_path / "example.py"), "PYMODULE")])
 
 
+def test_qt_notices_match_the_installed_lgpl_build():
+    from importlib.metadata import metadata
+
+    for name in ("pyside6-essentials", "shiboken6"):
+        third_party_licenses._check_license(name, metadata(name))
+    with pytest.raises(SystemExit, match="Missing source link"):
+        third_party_licenses._check_license("shiboken6", {
+            "License-Expression": "LGPL-3.0-only OR GPL-3.0-only", "Version": "99.99.99",
+        })
+
+
 def test_licenses_fail_the_build_on_an_unknown_native_library(monkeypatch, tmp_path) -> None:
     library = "av/.dylibs/libnewcodec.1.dylib"
 
@@ -178,11 +189,20 @@ os.environ['SD_ENABLE_ASIO'] = '1'
 runpy.run_path(sys.argv[1])
 assert 'SD_ENABLE_ASIO' not in os.environ
 from faster_whisper import WhisperModel
-from faster_whisper.audio import pad_or_trim
 from faster_whisper.vad import collect_chunks, get_speech_timestamps
+from unittest.mock import Mock, patch
 import numpy as np
 assert not hasattr(sys.modules['av'], 'open')
-assert pad_or_trim(np.zeros(2), 4).shape == (4,)
+audio = np.zeros(16000, dtype=np.float32)
+# Run the real array path up to VAD. Stop before loading a model.
+model = Mock()
+model.feature_extractor.sampling_rate = 16000
+with patch('faster_whisper.transcribe.get_speech_timestamps', side_effect=StopIteration) as vad:
+    try:
+        WhisperModel.transcribe(model, audio, vad_filter=True)
+    except StopIteration:
+        pass
+    assert vad.call_count == 1 and vad.call_args.args[0] is audio
 """, str(SCRIPTS / "rthook_audio.py")],
         check=True, timeout=60,
     )

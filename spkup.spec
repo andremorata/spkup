@@ -78,7 +78,9 @@ a = Analysis(
     hookspath=[str(project_root / "scripts" / "hooks")],
     hooksconfig={},
     runtime_hooks=[str(project_root / "scripts" / "rthook_audio.py")],
-    excludes=["av", "PyQt6"],
+    # Qt for Python probes the optional Network binding, whose hook copies
+    # external OpenSSL DLLs from PATH. spkup uses Python's own TLS stack.
+    excludes=["av", "PyQt6", "PySide6.QtNetwork"],
     noarchive=False,
     optimize=0,
 )

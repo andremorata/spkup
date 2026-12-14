@@ -73,7 +73,7 @@ a = Analysis(
         str(project_root / "scripts" / "rthook_mlx.py"),
         str(project_root / "scripts" / "rthook_numba.py"),
     ],
-    excludes=["av", "PyQt6", "torch", "numba", "llvmlite"],
+    excludes=["av", "PyQt6", "PySide6.QtNetwork", "torch", "numba", "llvmlite"],
     noarchive=False,
     optimize=0,
 )
@@ -123,7 +123,7 @@ app = BUNDLE(
         "CFBundleDisplayName": "spkup",
         "CFBundleShortVersionString": __version__,
         "CFBundleVersion": __version__,
-        # The highest minimum among the bundled libraries (Qt). check_macos_minos.py enforces it.
+        # Keep the supported floor. check_macos_minos.py enforces it.
         "LSMinimumSystemVersion": "14.4",
         "LSUIElement": True,
         "NSMicrophoneUsageDescription": (

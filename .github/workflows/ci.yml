@@ -38,6 +38,8 @@ jobs:
           python -m pip install -e ".[dev,build,gpu]"
 
       - name: Run test suite
+        env:
+          QT_QPA_PLATFORM: offscreen
         run: python -m pytest tests/ -v
 
       - name: Resolve packaging metadata
@@ -121,6 +123,8 @@ jobs:
           python -m pip install -e ".[dev,build]"
 
       - name: Run test suite
+        env:
+          QT_QPA_PLATFORM: offscreen
         run: python -m pytest tests/ -v
 
       - name: Resolve packaging metadata

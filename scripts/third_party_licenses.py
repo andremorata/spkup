@@ -39,7 +39,15 @@ def _check_license(package: str, metadata) -> None:
     expression = metadata.get("License-Expression", "")
     declared = metadata.get("License", "").partition("\n")[0]
     classifiers = metadata.get_all("Classifier", []) if hasattr(metadata, "get_all") else []
-    if package in _QT_PACKAGES and expression.startswith("LGPL-3.0-only OR "):
+    if package in _QT_PACKAGES:
+        # 6.9 uses License, 6.12 uses License-Expression.
+        if not (expression or declared).startswith("LGPL-3.0-only OR "):
+            raise SystemExit(f"Review Qt license for {package}: {expression}")
+        version = metadata["Version"]
+        notices = (STATIC_DIR / "README.md").read_text(encoding="utf-8")
+        for module in ("qtbase", "qttranslations", "pyside-setup"):
+            if f"{module}-everywhere-src-{version}.tar.xz" not in notices:
+                raise SystemExit(f"Missing source link for {module} {version}")
         return
     if package == "pyinstaller" and "special exception" in declared:
         return
