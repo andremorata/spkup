@@ -3,7 +3,9 @@
 import importlib.util
 import logging
 import plistlib
+import re
 import subprocess
+import sys
 from importlib.machinery import ExtensionFileLoader
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -161,3 +163,18 @@ def test_hardened_runtime_exceptions_stay_at_the_two_the_app_needs() -> None:
         "com.apple.security.device.audio-input": True,
         "com.apple.security.automation.apple-events": True,
     }
+
+
+def test_numba_stand_in_covers_all_that_mlx_whisper_uses(monkeypatch) -> None:
+    monkeypatch.setitem(sys.modules, "numba", None)
+    numba = _load("rthook_numba").numba
+
+    assert sys.modules["numba"] is numba
+    assert numba.jit(nopython=True, parallel=True)(abs)(-1) == 1
+
+    package = importlib.util.find_spec("mlx_whisper")  # finds it without importing it
+    if package is None:
+        pytest.skip("mlx-whisper is not installed")
+    sources = Path(package.origin).parent.glob("*.py")
+    used = {name for path in sources for name in re.findall(r"\bnumba\.(\w+)", path.read_text("utf-8"))}
+    assert used == {"jit"}

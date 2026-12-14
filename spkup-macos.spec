@@ -6,7 +6,8 @@ Build command (fetches both MLX builds first, then checks the result):
 This spec omits Windows-only NVIDIA CUDA runtime collection. Transcription runs
 on the Apple GPU through mlx-whisper; faster-whisper stays bundled for its
 Silero VAD. torch is excluded: mlx-whisper only imports it in its checkpoint
-conversion script, which spkup never runs.
+conversion script, which spkup never runs. numba and llvmlite are excluded too:
+see scripts/rthook_numba.py.
 
 The bundle carries two builds of MLX: see scripts/rthook_mlx.py.
 """
@@ -68,8 +69,11 @@ a = Analysis(
     hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
-    runtime_hooks=[str(project_root / "scripts" / "rthook_mlx.py")],
-    excludes=["torch"],
+    runtime_hooks=[
+        str(project_root / "scripts" / "rthook_mlx.py"),
+        str(project_root / "scripts" / "rthook_numba.py"),
+    ],
+    excludes=["torch", "numba", "llvmlite"],
     noarchive=False,
     optimize=0,
 )
