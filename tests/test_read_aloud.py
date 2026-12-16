@@ -195,9 +195,12 @@ def test_cancel_before_dispatch(socket_stream, say_calls):
     assert not socket_stream.messages and not say_calls
 
 
-def test_quit_during_shortcut_speech_with_blocked_socket():
+@pytest.mark.parametrize("speed", ["1.0", "0.7"])
+def test_quit_during_shortcut_speech_with_blocked_stream(speed):
     script = r"""
+import io
 import os
+import sys
 import threading
 from unittest.mock import Mock
 from PySide6.QtCore import QObject, QTimer
@@ -213,6 +216,15 @@ def receive():
     raise OSError()
 
 read_aloud._open_dialogue = lambda: Mock(receive=receive, cancel=released.set)
+class Response(io.BytesIO):
+    def read1(self, size):
+        return receive()
+
+    def close(self):
+        released.set()
+        super().close()
+
+read_aloud._opener.open = lambda *a, **kw: Response()
 read_aloud.urllib.request.urlopen = lambda *a, **kw: os._exit(86)
 read_aloud.get_first_secret = lambda *a: "test"
 read_aloud.selected_text_via_accessibility = lambda: "sample"
@@ -225,6 +237,7 @@ app._settings_dialog = app._update_check_worker = app._update_download_worker = 
 app._recorder = Mock()
 app._playback_mute = Mock(restore_pending=False)
 app._read_aloud = read_aloud.ReadAloud("ctrl+shift+r")
+app._read_aloud.config.read_aloud_speed = float(sys.argv[1])
 app._app.aboutToQuit.connect(app._cleanup)
 app._read_aloud.toggle()
 if not reading.wait(5):
@@ -235,7 +248,7 @@ code = app.run()
 os._exit(89 if app._read_aloud.is_active() else code)
 """
     result = subprocess.run(
-        [sys.executable, "-W", "error", "-c", script], capture_output=True, text=True, timeout=12
+        [sys.executable, "-W", "error", "-c", script, speed], capture_output=True, text=True, timeout=12
     )
     assert result.returncode == 0, result.stderr
     assert "QThread: Destroyed" not in result.stderr
@@ -434,16 +447,62 @@ def test_speed_out_of_range_is_clamped_for_say(say_calls):
     ]
 
 
-def test_elevenlabs_uses_configured_voice_and_speed(socket_stream, say_calls):
-    socket_stream.frames = [b"ab", {"is_final": True}]
-    config = AppConfig(read_aloud_elevenlabs_voice_id="abc/123", read_aloud_speed=5.0)
-    _SpeechWorker("Veja a #261 de 11/12/2026.", "secret-key", 0, config).run()
-    assert socket_stream.messages[0]["voices"] == ["abc/123"]
-    entry = socket_stream.messages[1]["inputs"][0]
-    assert entry["voice_id"] == "abc/123"
-    assert entry["text"] == "Veja a 261 de 11 de dezembro de 2026."
-    assert _FakeOutputStream.rate == 28800
-    assert say_calls == []
+@pytest.mark.parametrize("speed", [0.7, 1.0, 1.2, 5.0])
+def test_elevenlabs_preserves_stream_pitch(monkeypatch, socket_stream, say_calls, speed):
+    import numpy as np
+    from unittest.mock import Mock
+
+    # Simulate a server that already applied the requested tempo to a 440 Hz tone.
+    effective = min(speed, 1.2)
+    duration = 0.84 / effective
+    t = np.arange(round(24000 * duration)) / 24000
+    pcm = (16000 * np.sin(2 * np.pi * 440 * t)).astype("<i2").tobytes()
+    socket_stream.frames = [pcm[:3], pcm[3:], {"is_final": True}]
+    http = Mock(return_value=io.BytesIO(pcm))
+    monkeypatch.setattr(read_aloud._opener, "open", http)
+    config = AppConfig(read_aloud_elevenlabs_voice_id="abc/123", read_aloud_speed=speed)
+    _SpeechWorker("O #306 entrou em 91e37aed.", "secret-key", 0, config).run()
+    spoken = "O número trezentos e seis entrou em 91e37aed."
+    if speed == 1:
+        http.assert_not_called()
+        assert socket_stream.messages[0]["voices"] == ["abc/123"]
+        assert socket_stream.messages[1]["inputs"][0] == {
+            "voice_id": "abc/123", "text": spoken, "new_turn": False,
+        }
+    else:
+        assert not socket_stream.messages
+        http.assert_called_once()
+        request, = http.call_args.args
+        assert http.call_args.kwargs == {"timeout": 10}
+        assert request.full_url == (
+            "https://api.elevenlabs.io/v1/text-to-speech/abc%2F123/stream?output_format=pcm_24000"
+        )
+        assert request.unredirected_hdrs["Xi-api-key"] == "secret-key"
+        assert json.loads(request.data) == {
+            "text": spoken, "language_code": "pt", "model_id": "eleven_flash_v2_5",
+            "voice_settings": {"speed": effective},
+        }
+    audio = b"".join(_FakeOutputStream.writes)
+    assert audio == pcm and not say_calls
+    samples = np.frombuffer(audio, dtype="<i2")
+    seconds = len(samples) / _FakeOutputStream.rate
+    assert seconds == pytest.approx(duration)
+    crossings = np.count_nonzero((samples[:-1] <= 0) & (samples[1:] > 0))
+    assert crossings / seconds == pytest.approx(440, abs=1 / seconds)
+
+
+@pytest.mark.parametrize("first", [b"", b"ab"])
+def test_flash_fallback_only_before_playback(monkeypatch, socket_stream, say_calls, first, caplog):
+    class Response(io.BytesIO):
+        def read1(self, size):
+            if self.tell():
+                raise TimeoutError("secret-key")
+            return super().read1(size)
+
+    monkeypatch.setattr(read_aloud._opener, "open", lambda *a, **kw: Response(first))
+    _SpeechWorker("Olá", "secret-key", 0, AppConfig(read_aloud_speed=0.7)).run()
+    assert len(say_calls) == (0 if first else 1)
+    assert "secret-key" not in caplog.text and not socket_stream.messages
 
 
 _SAY_LIST = """\

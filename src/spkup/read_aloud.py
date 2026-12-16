@@ -23,8 +23,9 @@ import re
 import subprocess
 import threading
 import time
+import urllib.parse
 import urllib.request
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 
 from PySide6.QtCore import QObject, QThread, QTimer, Signal
 
@@ -32,7 +33,7 @@ from spkup.accessibility import is_accessibility_trusted, request_accessibility_
 from spkup.config import AppConfig
 from spkup.hotkey import _MACOS_ANSI_VK, parse_hotkey
 from spkup.keychain import api_key_accounts, get_first_secret, key_read_warning
-from spkup.post_processing import request_error
+from spkup.post_processing import _opener, request_error
 from spkup.settings_workers import settings_workers
 from spkup.speech_text import normalize_pt_br
 
@@ -41,6 +42,7 @@ _log = logging.getLogger(__name__)
 KEYRING_SERVICE = "spkup"
 KEYRING_USERNAME = "elevenlabs-api-key"
 ELEVENLABS_MODEL = "eleven_v4_turbo"
+FLASH_MODEL = "eleven_flash_v2_5"
 ELEVENLABS_API = "https://api.elevenlabs.io/v1"
 SAMPLE_RATE = 24000
 REQUEST_TIMEOUT_SECONDS = 10
@@ -249,6 +251,7 @@ class _SpeechWorker(QThread):
         self._stopped = threading.Event()
         self._process: subprocess.Popen | None = None
         self._socket = None
+        self._response = None
         self._playback_started = False
 
     def stop(self) -> None:
@@ -261,6 +264,17 @@ class _SpeechWorker(QThread):
         socket = self._socket
         if socket is not None:
             socket.cancel()
+        response = self._response
+        if response is not None:
+            # BufferedReader.close can wait for a read holding the buffer lock.
+            threading.Thread(target=self._close_response, args=(response,), daemon=True).start()
+
+    @staticmethod
+    def _close_response(response) -> None:
+        try:
+            response.close()
+        except Exception:
+            pass
 
     def run(self) -> None:
         if self._stopped.is_set():
@@ -285,7 +299,68 @@ class _SpeechWorker(QThread):
         import sounddevice as sd
 
         voice = self._config.read_aloud_elevenlabs_voice_id
-        entry = {"voice_id": voice, "text": normalize_pt_br(self._text), "new_turn": False}
+        text = normalize_pt_br(self._text)
+        speed = _speed(self._config)
+        # Dialogue has no speed field. Keep server-side tempo to avoid shifting pitch.
+        if speed == 1.0:
+            model, chunks = ELEVENLABS_MODEL, self._dialogue_audio(voice, text)
+        else:
+            model, chunks = FLASH_MODEL, self._flash_audio(voice, text, speed)
+        with closing(chunks), ExitStack() as stack:
+            out = None
+            pending = b""
+            for chunk in chunks:
+                if self._stopped.is_set():
+                    break
+                pending += chunk
+                whole = len(pending) - len(pending) % 2
+                if whole and out is None:
+                    out = stack.enter_context(
+                        sd.RawOutputStream(samplerate=SAMPLE_RATE, channels=1, dtype="int16")
+                    )
+                    _log.info(
+                        "Read aloud: first ElevenLabs audio after %.2f s (model=%s, %d chars)",
+                        time.monotonic() - self._started_at, model, len(self._text),
+                    )
+                for offset in range(0, whole, 4096):
+                    if self._stopped.is_set():
+                        break
+                    out.write(pending[offset:min(whole, offset + 4096)])
+                    self._playback_started = True
+                pending = pending[whole:]
+            if self._stopped.is_set():
+                if out is not None:
+                    out.abort()
+            elif out is None or pending:
+                raise ValueError("empty or incomplete audio stream")
+
+    def _flash_audio(self, voice: str, text: str, speed: float):
+        voice_id = urllib.parse.quote(voice, safe="")
+        body = {
+            "text": text, "model_id": FLASH_MODEL, "language_code": "pt",
+            "voice_settings": {"speed": speed},
+        }
+        request = urllib.request.Request(
+            f"{ELEVENLABS_API}/text-to-speech/{voice_id}/stream?output_format=pcm_{SAMPLE_RATE}",
+            data=json.dumps(body).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        request.add_unredirected_header("xi-api-key", self._api_key or "")
+        if self._stopped.is_set():
+            return
+        with _opener.open(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
+            self._response = response
+            try:
+                while not self._stopped.is_set():
+                    chunk = response.read1(8192)
+                    if not chunk:
+                        break
+                    yield chunk
+            finally:
+                self._response = None
+
+    def _dialogue_audio(self, voice: str, text: str):
+        entry = {"voice_id": voice, "text": text, "new_turn": False}
         socket = self._socket = _open_dialogue()
         try:
             for frame in (
@@ -296,43 +371,14 @@ class _SpeechWorker(QThread):
                 if self._stopped.is_set():
                     return
                 socket.send(frame)
-            with ExitStack() as stack:
-                out = None
-                pending = b""
-                while not self._stopped.is_set():
-                    message = socket.receive()
-                    if self._stopped.is_set():
-                        break
-                    if message.get("error"):
-                        raise ConnectionError("ElevenLabs rejected the stream")
-                    if message.get("audio"):
-                        pending += base64.b64decode(message["audio"], validate=True)
-                    whole = len(pending) - len(pending) % 2
-                    if whole and out is None:
-                        # Dialogue has no speed parameter. Core Audio sets the playback rate.
-                        out = stack.enter_context(
-                            sd.RawOutputStream(
-                                samplerate=round(SAMPLE_RATE * _speed(self._config)),
-                                channels=1,
-                                dtype="int16",
-                            )
-                        )
-                        _log.info(
-                            "Read aloud: first ElevenLabs audio after %.2f s (model=%s, %d chars)",
-                            time.monotonic() - self._started_at, ELEVENLABS_MODEL, len(self._text),
-                        )
-                    for offset in range(0, whole, 4096):
-                        if self._stopped.is_set():
-                            break
-                        out.write(pending[offset:min(whole, offset + 4096)])
-                        self._playback_started = True
-                    pending = pending[whole:]
-                    if message.get("is_final"):
-                        if out is None or pending:
-                            raise ValueError("empty or incomplete audio stream")
-                        break
-                if out is not None and self._stopped.is_set():
-                    out.abort()
+            while not self._stopped.is_set():
+                message = socket.receive()
+                if message.get("error"):
+                    raise ConnectionError("ElevenLabs rejected the stream")
+                if message.get("audio"):
+                    yield base64.b64decode(message["audio"], validate=True)
+                if message.get("is_final"):
+                    break
         finally:
             self._socket = None
             socket.cancel()
