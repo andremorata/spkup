@@ -881,7 +881,7 @@ class SettingsDialog(QDialog):
         voice.row(
             "Speed",
             self._speed_combo,
-            "Applies to both voices. There is no pitch setting: ElevenLabs does not offer one.",
+            "Applies to both voices. ElevenLabs uses v4 Turbo at 1× and Flash v2.5 at other speeds.",
         )
 
         self._test_voice_btn = QPushButton("Test voice")

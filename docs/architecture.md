@@ -68,7 +68,8 @@ flowchart TD
 | `post_processing.py` | `post_process`, `apply_replacements` | OpenAI-compatible `POST {base_url}/chat/completions` via `urllib` (20 s timeout); returns the raw text on failure. Looks up the key for the normalized Base URL and rejects redirects. Whole-word, case-insensitive replacements |
 | `model_manager.py` | `ModelManager` | Cache dir management; `is_downloaded`; `repo_id` picks the CTranslate2 or MLX repo for the platform engine; `_ModelDownloadWorker` downloads public Hugging Face models anonymously. Package initialization disables Hub telemetry and implicit tokens before any Hub import |
 | `overlay.py` | `OverlayWidget` | Frameless always-on-top pill, placed just above the text caret (`place_near`) or in the configured corner. RECORDING draws a still bell-shaped waveform from the recorder's live level next to the red dot, and swaps the dot for a countdown in the last 10 s. On macOS, hovering it (cursor polled on the 16 ms tick) shows cancel / elapsed time / finish with shortcut tooltips, and an AppKit nonactivating panel accepts clicks only while recording. Windows stays click-through. TRANSCRIBING / POLISHING name the current stage; DONE ("Copied") / PASTED / ERROR show a glyph and label. Width morphs between states; the overlay fades in and out |
-| `read_aloud.py` | `ReadAloud`, `_SpeechWorker` | macOS-only. An `NSEvent` global key-down monitor (main thread) toggles reading on `read_aloud_hotkey` and stops on Esc. Gets the selection from the Accessibility API (`kAXSelectedTextAttribute`), or posts Cmd+C, polls `NSPasteboard.changeCount` on a `QTimer` and restores the previous clipboard in the same tick it sees the copy, so a later write (a dictation) is never overwritten. A copy that lands up to 2 s after the 0.5 s timeout, or after Esc, is still undone. `_SpeechWorker` rewrites the text with `normalize_pt_br` and streams ElevenLabs PCM (`read_aloud_elevenlabs_voice_id`, `eleven_flash_v2_5`, `voice_settings.speed` when the speed is not 1.0) into a `sounddevice.RawOutputStream`; in system-only mode, without a readable key, or when the request fails before audio starts, it runs `say -v <read_aloud_system_voice> [-r <175 × speed>]`. Prefers the `elevenlabs-api-key-v2` account in the macOS Keychain. `list_system_voices` parses `say -v ?` for pt_BR voices; `VoiceListWorker` fetches `GET /v1/voices` for Settings |
+| `read_aloud.py` | `ReadAloud`, `_SpeechWorker` | macOS-only. An `NSEvent` global key-down monitor (main thread) toggles reading on `read_aloud_hotkey` and stops on Esc. Gets the selection from the Accessibility API (`kAXSelectedTextAttribute`), or posts Cmd+C, polls `NSPasteboard.changeCount` on a `QTimer` and restores the previous clipboard in the same tick it sees the copy, so a later write (a dictation) is never overwritten. A copy that lands up to 2 s after the 0.5 s timeout, or after Esc, is still undone. `_SpeechWorker` rewrites the text with `normalize_pt_br` and streams ElevenLabs PCM (`read_aloud_elevenlabs_voice_id`, `eleven_v4_turbo` at 1× or `eleven_flash_v2_5` otherwise, Portuguese, 24 kHz mono) into a `sounddevice.RawOutputStream`; in system-only mode, without a readable key, or when the request fails before audio starts, it runs `say -v <read_aloud_system_voice> [-r <175 × speed>]`. Prefers the `elevenlabs-api-key-v2` account in the macOS Keychain. `list_system_voices` parses `say -v ?` for pt_BR voices; `VoiceListWorker` fetches `GET /v1/voices` for Settings |
+| `dialogue_socket.py` | `DialogueSocket` | macOS Foundation WebSocket. An ephemeral session rejects redirects. The first frame registers one voice and authenticates. Only the next frame contains the selection. Each send and receive has a 10 s timeout. |
 | `speech_text.py` | `normalize_pt_br` | Pure function. Rewrites pt-BR money (`R$ 27,80`), dates, `15h28`, versions (`v1.03`), decimals, percentages, ordinals and `#261` the way a person reads them, before the ElevenLabs request. Integers and acronyms stay as written; ElevenLabs `apply_text_normalization` is not used because it reads `#261` as "hashtag" |
 | `clipboard.py` | `copy_to_clipboard`, `paste_clipboard` | `QApplication.clipboard().setText()` — Unicode-safe; `paste_clipboard` posts Cmd+V through pynput's `Controller` |
 | `app.py` | `App` | `QApplication` + `QSystemTrayIcon`; instantiates all components; wires all signals; owns the tray recording toggle, trigger suppression, and the single `_cancel_active_transcription` entry point that discards an in-progress transcription (used today by the hotkey/tray start-trigger routing during the transcribing state, and reserved for a future overlay cancel button) |
@@ -203,7 +204,7 @@ Startup update check
 | pynput listener thread | `HotkeyListener._on_press` / `_on_release`, and `_intercept_dictation_keys` on macOS | `QMetaObject.invokeMethod` with `QueuedConnection` → main thread |
 | Warm-up thread (`threading.Thread`, daemon) | `transcriber.warm_up`: Whisper load (plus a 1 s dummy MLX pass), Silero VAD, a 1-token request to the local LLM | No signals; it only fills module caches. `_model_load_lock` serializes it with model loads and MLX inference in the worker |
 | `_TranscriptionWorker` (QThread) | Whisper inference, then the optional LLM HTTP call, `keyring` read and replacements | `Signal` → main thread |
-| `_SpeechWorker` (QThread) | ElevenLabs streaming request and PCM playback, or the `say` subprocess | `Signal` (`notice`) → main thread; stopped through a `threading.Event`, closing the HTTP response and terminating `say` |
+| `_SpeechWorker` (QThread) | ElevenLabs streaming request and PCM playback, or the `say` subprocess | `Signal` (`notice`) → main thread; stopped through a `threading.Event`, cancelling the WebSocket and terminating `say` |
 | `_ModelDownloadWorker` (QThread) | HuggingFace model download | `Signal` → main thread |
 | `UpdateCheckWorker` (QThread) | GitHub Releases metadata request | `Signal` → main thread |
 | `UpdateDownloadWorker` (QThread) | Confirmed release ZIP download | `Signal` → main thread |
@@ -220,9 +221,10 @@ watchdog. The next transcription reads the new model settings.
 
 Settings disconnects UI callbacks on close and hands running voice and model download
 workers to a process-wide owner. Its queued `QThread.finished` slot releases them on
-the Qt thread. Voice preview sets its stop flag immediately. Closing the buffered
-HTTP response and calling `terminate()` on a cancelled model download can each
-block, so these calls run on daemon threads. The voice list ignores interrupted results.
+the Qt thread. Voice preview sets its stop flag immediately. Cancelling the session
+interrupts pending WebSocket operations. Foundation callbacks put results on a queue
+for the speech worker. Calling `terminate()` on a cancelled model download can block,
+so it runs on a daemon thread. The voice list ignores interrupted results.
 
 After `aboutToQuit` cleanup and the return of `QApplication.exec()`, pending Settings
 and update workers share a 500 ms shutdown deadline. If one is still running, the app logs a
@@ -261,7 +263,7 @@ to avoid destroying a running `QThread` during interpreter teardown.
 | `read_aloud_elevenlabs_voice_name` | `"Fernanda"` | macOS only. Label Settings shows before the voice list is fetched |
 | `read_aloud_system_voice` | `"Luciana (Enhanced)"` | macOS only. `say -v` voice; a missing voice falls back to the default voice |
 | `read_aloud_use_system_voice` | `False` | macOS only. When enabled, readings and voice previews use macOS without accessing the ElevenLabs key |
-| `read_aloud_speed` | `1.0` | macOS only. Clamped to 0.7–1.2. ElevenLabs gets it as `voice_settings.speed`, `say` as `-r` 175 × speed. 1.0 sends neither, as before |
+| `read_aloud_speed` | `1.0` | macOS only. Clamped to 0.7–1.2. At speeds other than 1×, send `voice_settings.speed` to Flash. Always play PCM at 24 kHz. Pass `say` `-r` 175 × speed except at 1.0 |
 | `retired_key_accounts` | `[]` | Legacy and `-v2` macOS accounts disabled by a confirmed removal. A verified replacement reactivates only the `-v2` account |
 | `pending_key_deletions` | `[]` | Disabled macOS accounts whose removal is unconfirmed. Settings offers another attempt while an item exists. A successful deletion or verified marker clears the pending state |
 
@@ -305,6 +307,14 @@ The recorder releases its chunks once it hands off the combined audio array. The
 | 2026-12-14 | Move macOS releases to Developer ID through one self-signed bridge release; notarized ZIPs get another name | 0.7.1 refuses any signer but its own, so it must skip notarized builds and update to a version that knows both identities. The name is the only thing it looks at before the download |
 | 2026-12-14 | No `numba` in the macOS app | It tries out generated machine code on import, and the hardened runtime kills the app for that. Only the word timestamps of `mlx_whisper` use it, and spkup does not ask for them |
 | 2026-05-27 | Add macOS ARM64 support without migrating Windows baseline | Platform abstractions preserve Windows paths, artifacts, CUDA validation, and auto-update apply while adding CPU-oriented Apple Silicon runtime and packaging |
+
+Read Aloud uses the [v4 Turbo dialogue protocol](https://elevenlabs.io/docs/eleven-api/guides/how-to/websockets/realtime-tdd)
+at 1× for selections and previews. The worker sends `close_socket` after one input
+and consumes audio until `is_final`. Dialogue has no speed field. At other speeds,
+the worker uses the Flash v2.5 HTTPS stream with server-side tempo and a 10 s
+socket timeout. Both paths reject redirects and play PCM at its original sample
+rate to avoid shifting pitch. A failed stream only falls back to the system
+voice before the first successful write.
 
 ---
 

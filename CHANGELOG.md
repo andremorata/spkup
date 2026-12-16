@@ -6,6 +6,10 @@ and the source `__version__`.
 
 ## [Unreleased]
 
+### Changed
+- On macOS, Read Aloud and voice previews use ElevenLabs v4 Turbo at 1× and keep Flash v2.5 at other speeds to avoid shifting pitch.
+- Read Aloud now reads standalone numeric references such as `#306` as “número trezentos e seis” in Portuguese.
+
 ## [0.10.0] — 2026-12-14
 
 ### Changed

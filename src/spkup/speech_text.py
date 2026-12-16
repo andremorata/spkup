@@ -26,9 +26,9 @@ _ORDINAL_STEMS = {
     9: "non",
     10: "décim",
 }
-# After these words "#" is dropped ("na #261" -> "na 261"); elsewhere it becomes "a 261".
+# These words already introduce a reference, as in "na #261" or "PR #261".
 _HASH_KEEP_AFTER = {
-    "a", "as", "o", "os", "na", "nas", "no", "nos", "da", "das", "do", "dos", "à", "às",
+    "a", "as", "na", "nas", "no", "nos", "da", "das", "do", "dos", "à", "às",
     "pela", "pelas", "pelo", "pelos", "pr", "issue", "issues", "ticket", "item", "card",
     "pedido", "tarefa", "demanda", "chamado", "request", "nº", "número",
 }  # fmt: skip
@@ -43,7 +43,10 @@ _DECIMAL_COMMA = re.compile(r"\b(\d+),(\d+)\b")
 _DECIMAL_POINT = re.compile(r"\b(\d+)\.(\d+)\b")
 _PERCENT = re.compile(r"\s?%")
 # Only "#" right before a number that is not part of a longer token ("#1.5", "#12a").
-_HASH_NUMBER = re.compile(r"(?:(\w+)(\s+))?#(\d+)\b(?![\w.,]\d)")
+_HASH_NUMBER = re.compile(
+    r"(?:(\b\w+)(\s+))?(?<!\]\()(?<![^\s(])#([0-9]+)\b(?![.,]\d|[-/])"
+)
+_COLOR = re.compile(r"\b(?:cor|color|background|fill|stroke|hex)\s*[:=]?\s*$", re.I)
 _ORDINAL = re.compile(r"\b(\d+)([ºª])")
 
 
@@ -90,16 +93,44 @@ def _fraction(digits: str) -> str:
     return " ".join("zero" if c == "0" else c for c in digits) if digits[0] == "0" else digits
 
 
+def _reference_number(digits: str) -> str:
+    if digits.startswith("0"):
+        return " ".join(_DIGIT_WORDS[int(c)] for c in digits)
+    # shortcut: leave longer cardinals to the voice until a measured misreading.
+    if len(digits) > 3:
+        return digits
+    n = int(digits)
+    if n == 100:
+        return "cem"
+    if n < 10:
+        return _DIGIT_WORDS[n]
+    if n < 20:
+        teens = "dez onze doze treze quatorze quinze dezesseis dezessete dezoito dezenove"
+        return teens.split()[n - 10]
+    if n < 100:
+        words = "vinte trinta quarenta cinquenta sessenta setenta oitenta noventa".split()
+        first, rest = words[n // 10 - 2], n % 10
+    else:
+        words = (
+            "cento duzentos trezentos quatrocentos quinhentos seiscentos "
+            "setecentos oitocentos novecentos"
+        ).split()
+        first, rest = words[n // 100 - 1], n % 100
+    return first + (" e " + _reference_number(str(rest)) if rest else "")
+
+
 def _hash_number(match: re.Match) -> str:
     word, space, number = match.group(1), match.group(2), match.group(3)
+    start = match.start(3) - 1
+    before = match.string[max(0, start - 48) : start].rstrip()
+    if _COLOR.search(before):
+        return match.group()
     if word and word.lower() in _HASH_KEEP_AFTER:
+        if number.startswith("0"):
+            number = _reference_number(number)
         return f"{word}{space}{number}"
-    if word:
-        # shortcut: "a" assumes a feminine referent (issue, tarefa); upgrade if that misreads.
-        return f"{word}{space}a {number}"
-    before = match.string[: match.start()].rstrip()
-    article = "A" if not before or before[-1] in ".!?" else "a"
-    return f"{article} {number}"
+    label = "Número" if not before or before[-1] in ".!?" else "número"
+    return (word + space if word else "") + label + " " + _reference_number(number)
 
 
 def _ordinal(match: re.Match) -> str:
@@ -114,6 +145,7 @@ def normalize_pt_br(text: str) -> str:
 
     Acronyms are left alone: spelling them ("pê érre") made the voice garble the sentence.
     """
+    text = _HASH_NUMBER.sub(_hash_number, text)
     text = _MONEY.sub(_money, text)
     text = _DATE.sub(_date, text)
     text = _HOUR_MINUTE.sub(lambda m: f"{_hour(m.group(1))} e {int(m.group(2))}", text)
@@ -123,5 +155,4 @@ def normalize_pt_br(text: str) -> str:
     text = _DECIMAL_COMMA.sub(lambda m: f"{m.group(1)} vírgula {_fraction(m.group(2))}", text)
     text = _DECIMAL_POINT.sub(lambda m: f"{m.group(1)} ponto {_fraction(m.group(2))}", text)
     text = _PERCENT.sub(" por cento", text)
-    text = _HASH_NUMBER.sub(_hash_number, text)
     return _ORDINAL.sub(_ordinal, text)
