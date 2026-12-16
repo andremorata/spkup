@@ -6,6 +6,8 @@ and the source `__version__`.
 
 ## [Unreleased]
 
+## [0.10.2] — 2026-12-16
+
 ### Added
 - On macOS, Read Aloud shows account voice languages and accents when available, lists Portuguese voices first and lets you choose the ElevenLabs reading language and stability.
 
