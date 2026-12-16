@@ -68,7 +68,7 @@ flowchart TD
 | `post_processing.py` | `post_process`, `apply_replacements` | OpenAI-compatible `POST {base_url}/chat/completions` via `urllib` (20 s timeout); returns the raw text on failure. Looks up the key for the normalized Base URL and rejects redirects. Whole-word, case-insensitive replacements |
 | `model_manager.py` | `ModelManager` | Cache dir management; `is_downloaded`; `repo_id` picks the CTranslate2 or MLX repo for the platform engine; `_ModelDownloadWorker` downloads public Hugging Face models anonymously. Package initialization disables Hub telemetry and implicit tokens before any Hub import |
 | `overlay.py` | `OverlayWidget` | Frameless always-on-top pill, placed just above the text caret (`place_near`) or in the configured corner. RECORDING draws a still bell-shaped waveform from the recorder's live level next to the red dot, and swaps the dot for a countdown in the last 10 s. On macOS, hovering it (cursor polled on the 16 ms tick) shows cancel / elapsed time / finish with shortcut tooltips, and an AppKit nonactivating panel accepts clicks only while recording. Windows stays click-through. TRANSCRIBING / POLISHING name the current stage; DONE ("Copied") / PASTED / ERROR show a glyph and label. Width morphs between states; the overlay fades in and out |
-| `read_aloud.py` | `ReadAloud`, `_SpeechWorker` | macOS-only. An `NSEvent` global key-down monitor (main thread) toggles reading on `read_aloud_hotkey` and stops on Esc. Gets the selection from the Accessibility API (`kAXSelectedTextAttribute`), or posts Cmd+C, polls `NSPasteboard.changeCount` on a `QTimer` and restores the previous clipboard in the same tick it sees the copy, so a later write (a dictation) is never overwritten. A copy that lands up to 2 s after the 0.5 s timeout, or after Esc, is still undone. `_SpeechWorker` rewrites the text with `normalize_pt_br` and streams ElevenLabs PCM (`read_aloud_elevenlabs_voice_id`, `eleven_v4_turbo` at 1× or `eleven_flash_v2_5` otherwise, Portuguese, 24 kHz mono) into a `sounddevice.RawOutputStream`; in system-only mode, without a readable key, or when the request fails before audio starts, it runs `say -v <read_aloud_system_voice> [-r <175 × speed>]`. Prefers the `elevenlabs-api-key-v2` account in the macOS Keychain. `list_system_voices` parses `say -v ?` for pt_BR voices; `VoiceListWorker` fetches `GET /v1/voices` for Settings |
+| `read_aloud.py` | `ReadAloud`, `_SpeechWorker` | macOS-only. An `NSEvent` global key-down monitor (main thread) toggles reading on `read_aloud_hotkey` and stops on Esc. Gets the selection from the Accessibility API (`kAXSelectedTextAttribute`), or posts Cmd+C, polls `NSPasteboard.changeCount` on a `QTimer` and restores the previous clipboard in the same tick it sees the copy, so a later write (a dictation) is never overwritten. A copy that lands up to 2 s after the 0.5 s timeout, or after Esc, is still undone. `_SpeechWorker` applies `normalize_pt_br` only for Portuguese and streams ElevenLabs PCM (`read_aloud_elevenlabs_voice_id`, `eleven_v4_turbo` at 1× or `eleven_flash_v2_5` otherwise, selected language, 24 kHz mono) into a `sounddevice.RawOutputStream`; in system-only mode, without a readable key, or when the request fails before audio starts, it runs `say -v <read_aloud_system_voice> [-r <175 × speed>]`. Prefers the `elevenlabs-api-key-v2` account in the macOS Keychain. `list_system_voices` parses `say -v ?` for pt_BR voices; `VoiceListWorker` fetches `GET /v1/voices` for Settings |
 | `dialogue_socket.py` | `DialogueSocket` | macOS Foundation WebSocket. An ephemeral session rejects redirects. The first frame registers one voice and authenticates. Only the next frame contains the selection. Each send and receive has a 10 s timeout. |
 | `speech_text.py` | `normalize_pt_br` | Pure function. Rewrites pt-BR money (`R$ 27,80`), dates, `15h28`, versions (`v1.03`), decimals, percentages, ordinals and `#261` the way a person reads them, before the ElevenLabs request. Integers and acronyms stay as written; ElevenLabs `apply_text_normalization` is not used because it reads `#261` as "hashtag" |
 | `clipboard.py` | `copy_to_clipboard`, `paste_clipboard` | `QApplication.clipboard().setText()` — Unicode-safe; `paste_clipboard` posts Cmd+V through pynput's `Controller` |
@@ -261,6 +261,8 @@ to avoid destroying a running `QThread` during interpreter teardown.
 | `read_aloud_hotkey` | `"ctrl+shift+r"` | macOS only. Reads the selected text aloud; press again or Esc to stop. A change takes effect after a restart |
 | `read_aloud_elevenlabs_voice_id` | `"KHmfNHtEjHhLK9eER20w"` | macOS only. ElevenLabs voice (Fernanda). Applies from the next reading |
 | `read_aloud_elevenlabs_voice_name` | `"Fernanda"` | macOS only. Label Settings shows before the voice list is fetched |
+| `read_aloud_language` | `"pt"` | macOS only. ElevenLabs language code for selection and preview. Supports pt, en, es, fr, it and de. Unknown values fall back to pt |
+| `read_aloud_stability` | `None` | macOS only. Omit stability by default. Expressive, Balanced and Steady send 0, 0.5 and 1 respectively. Ignore invalid values outside 0–1 |
 | `read_aloud_system_voice` | `"Luciana (Enhanced)"` | macOS only. `say -v` voice; a missing voice falls back to the default voice |
 | `read_aloud_use_system_voice` | `False` | macOS only. When enabled, readings and voice previews use macOS without accessing the ElevenLabs key |
 | `read_aloud_speed` | `1.0` | macOS only. Clamped to 0.7–1.2. At speeds other than 1×, send `voice_settings.speed` to Flash. Always play PCM at 24 kHz. Pass `say` `-r` 175 × speed except at 1.0 |
@@ -315,6 +317,16 @@ the worker uses the Flash v2.5 HTTPS stream with server-side tempo and a 10 s
 socket timeout. Both paths reject redirects and play PCM at its original sample
 rate to avoid shifting pitch. A failed stream only falls back to the system
 voice before the first successful write.
+
+The account picker reads `labels` and `verified_languages` from the existing on-demand
+voice list, keeping language and accent from the same record. It prioritizes Portuguese
+matches and keeps the saved voice and Fernanda selectable. Only the original name and
+ID persist. These hints do not select a language or guarantee model compatibility.
+
+The [dialogue schema](https://elevenlabs.io/docs/api-reference/text-to-dialogue/ttd-websocket)
+accepts `voice_settings.stability` in the registration frame only. The
+[Flash stream](https://elevenlabs.io/docs/api-reference/text-to-speech/stream)
+accepts it alongside speed in the request body. Neither route exposes pitch.
 
 ---
 

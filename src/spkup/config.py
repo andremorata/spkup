@@ -49,6 +49,8 @@ class AppConfig:
     read_aloud_use_system_voice: bool = False
     # 1.0 sends no speed, as before; ElevenLabs accepts 0.7 to 1.2.
     read_aloud_speed: float = 1.0
+    read_aloud_language: str = "pt"
+    read_aloud_stability: float | None = None
     retired_key_accounts: list[str] = dataclasses.field(default_factory=list)
     pending_key_deletions: list[str] = dataclasses.field(default_factory=list)
 

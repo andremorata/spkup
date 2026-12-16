@@ -64,13 +64,16 @@ from spkup.post_processing import (
 )
 from spkup.read_aloud import KEYRING_USERNAME as ELEVENLABS_KEYRING_USERNAME
 from spkup.read_aloud import (
+    READING_LANGUAGES,
     SPEED_MAX,
     SPEED_MIN,
-    TEST_PHRASE,
+    AccountVoice,
     VoiceListWorker,
     _SpeechWorker,
     elevenlabs_key_accounts,
     list_system_voices,
+    reading_speed,
+    reading_stability,
 )
 from spkup.settings_workers import settings_workers
 from spkup.transcriber import VOCABULARY_PROMPT_MAX_CHARS
@@ -810,6 +813,7 @@ class SettingsDialog(QDialog):
         # Existence only: reading the value would ask for the Keychain password.
         accounts = elevenlabs_key_accounts(config)
         stored = any(has_secret(KEYRING_SERVICE, account, usable_only=True) for account in accounts)
+        self._elevenlabs_key_stored = stored
         self._elevenlabs_key_edit.setPlaceholderText(
             "Stored in the system keychain. Leave blank to keep it."
             if stored
@@ -839,6 +843,7 @@ class SettingsDialog(QDialog):
 
         # Only the saved voice until the user opens the list: fetching needs the key.
         self._elevenlabs_voice_combo = _LazyComboBox()
+        self._elevenlabs_voice_combo.setAccessibleName("ElevenLabs voice")
         self._elevenlabs_voice_combo.setFixedWidth(240)
         self._elevenlabs_voice_combo.addItem(
             config.read_aloud_elevenlabs_voice_name or config.read_aloud_elevenlabs_voice_id,
@@ -851,7 +856,41 @@ class SettingsDialog(QDialog):
         self._system_voice_only.toggled.connect(
             lambda checked: setattr(self._config, "read_aloud_use_system_voice", checked)
         )
-        voice.row("ElevenLabs voice", self._elevenlabs_voice_combo, "Voices in your account.")
+        voice.row(
+            "ElevenLabs voice", self._elevenlabs_voice_combo,
+            "Portuguese voices first when identified in your account.",
+        )
+
+        self._language_combo = QComboBox()
+        for code, (name, _) in READING_LANGUAGES.items():
+            self._language_combo.addItem(name, code)
+        index = self._language_combo.findData(config.read_aloud_language)
+        self._language_combo.setCurrentIndex(max(0, index))
+        self._language_combo.currentIndexChanged.connect(
+            lambda _: setattr(self._config, "read_aloud_language", self._language_combo.currentData())
+        )
+        self._stability_combo = QComboBox()
+        self._stability_combo.addItem("Voice default", None)
+        for label, value in (("Expressive", 0.0), ("Balanced", 0.5), ("Steady", 1.0)):
+            self._stability_combo.addItem(label, value)
+        stability = reading_stability(config)
+        index = self._stability_combo.findData(stability)
+        if stability is not None and index < 0:
+            index = self._stability_combo.count()
+            self._stability_combo.addItem(f"{stability:g}", stability)
+        self._stability_combo.setCurrentIndex(max(0, index))
+        self._stability_combo.currentIndexChanged.connect(
+            lambda _: setattr(self._config, "read_aloud_stability", self._stability_combo.currentData())
+        )
+        for title, combo, hint in (
+            ("Reading language", self._language_combo, "ElevenLabs only. Choose the language of your text."),
+            ("Stability", self._stability_combo, "Higher stability reduces variation in delivery."),
+        ):
+            combo.setFixedWidth(240)
+            combo.setAccessibleName(title)
+            combo.setDisabled(config.read_aloud_use_system_voice)
+            self._system_voice_only.toggled.connect(combo.setDisabled)
+            voice.row(title, combo, hint)
 
         self._system_voice_combo = _LazyComboBox()
         self._system_voice_combo.setFixedWidth(240)
@@ -868,21 +907,27 @@ class SettingsDialog(QDialog):
         )
 
         self._speed_combo = QComboBox()
+        self._speed_combo.setAccessibleName("Speed")
         self._speed_combo.setFixedWidth(240)
         steps = round((SPEED_MAX - SPEED_MIN) * 10)
         for speed in (round(SPEED_MIN + step / 10, 1) for step in range(steps + 1)):
             self._speed_combo.addItem(f"{speed:.1f}×" + (" (normal)" if speed == 1.0 else ""), speed)
-        index = self._speed_combo.findData(config.read_aloud_speed)
-        # A hand-edited value off the list shows as normal and is kept unless the user picks one.
-        self._speed_combo.setCurrentIndex(index if index >= 0 else self._speed_combo.findData(1.0))
+        speed = reading_speed(config)
+        index = self._speed_combo.findData(speed)
+        if index < 0:
+            index = self._speed_combo.count()
+            self._speed_combo.addItem(f"{speed:g}×", speed)
+        self._speed_combo.setCurrentIndex(index)
         self._speed_combo.currentIndexChanged.connect(
             lambda _i: setattr(self._config, "read_aloud_speed", self._speed_combo.currentData())
         )
-        voice.row(
-            "Speed",
-            self._speed_combo,
-            "Applies to both voices. ElevenLabs uses v4 Turbo at 1× and Flash v2.5 at other speeds.",
-        )
+        self._model_label = _secondary("")
+        speed_row = voice.row("Speed", self._speed_combo)
+        speed_row.layout().itemAt(0).layout().addWidget(self._model_label)
+        self._speed_combo.currentIndexChanged.connect(self._update_reading_model)
+        self._system_voice_only.toggled.connect(self._update_reading_model)
+        self._elevenlabs_key_edit.textChanged.connect(self._update_reading_model)
+        self._update_reading_model()
 
         self._test_voice_btn = QPushButton("Test voice")
         self._test_voice_btn.clicked.connect(self._on_test_voice)
@@ -896,6 +941,17 @@ class SettingsDialog(QDialog):
             _section("Shortcut"), shortcut,
             _section("Voice"), voice,
         )
+
+    def _update_reading_model(self) -> None:
+        has_key = self._elevenlabs_key_stored or self._elevenlabs_key_edit.text().strip()
+        if self._system_voice_only.isChecked() or not has_key:
+            label = "macOS system voice"
+        elif self._speed_combo.currentData() == 1.0:
+            label = "ElevenLabs v4 Turbo at 1×"
+        else:
+            label = "ElevenLabs Flash v2.5 for custom speed"
+        self._model_label.setText(label)
+        self._speed_combo.setAccessibleDescription(label)
 
     def _build_about_page(self) -> QScrollArea:
         from spkup import __version__
@@ -1023,25 +1079,32 @@ class SettingsDialog(QDialog):
 
     def _on_elevenlabs_voices_loaded(self, voices: list) -> None:
         combo = self._elevenlabs_voice_combo
-        current = (combo.currentData(), combo.currentText())
-        default = (AppConfig.read_aloud_elevenlabs_voice_id, AppConfig.read_aloud_elevenlabs_voice_name)
+        current = AccountVoice(
+            combo.currentData(), self._config.read_aloud_elevenlabs_voice_name or combo.currentData()
+        )
+        default = AccountVoice(
+            AppConfig.read_aloud_elevenlabs_voice_id, AppConfig.read_aloud_elevenlabs_voice_name
+        )
         entries = list(voices)
         # Keep the saved voice and Fernanda even when the account list lacks them (library voices).
         for extra in (current, default):
-            if extra[0] not in {voice_id for voice_id, _ in entries}:
+            if not any(v.voice_id == extra.voice_id for v in entries):
                 entries.insert(0, extra)
         combo.blockSignals(True)
         combo.clear()
-        for voice_id, name in entries:
-            combo.addItem(name, voice_id)
-        combo.setCurrentIndex(combo.findData(current[0]))
+        for entry in sorted(entries, key=lambda v: not v.portuguese):
+            combo.addItem(entry.label, entry.voice_id)
+            combo.setItemData(combo.count() - 1, entry.name, Qt.ItemDataRole.UserRole + 1)
+        combo.setCurrentIndex(combo.findData(current.voice_id))
         combo.blockSignals(False)
         self._elevenlabs_voices_loaded = True
         self._voice_status.setText("")
 
     def _on_elevenlabs_voice_changed(self, _index: int) -> None:
         self._config.read_aloud_elevenlabs_voice_id = self._elevenlabs_voice_combo.currentData()
-        self._config.read_aloud_elevenlabs_voice_name = self._elevenlabs_voice_combo.currentText()
+        self._config.read_aloud_elevenlabs_voice_name = self._elevenlabs_voice_combo.currentData(
+            Qt.ItemDataRole.UserRole + 1
+        )
 
     def _load_system_voices(self) -> None:
         if self._system_voices_loaded:
@@ -1067,7 +1130,8 @@ class SettingsDialog(QDialog):
             self._voice_status.setText("Could not read the ElevenLabs key. Enter it again above.")
             api_key = None
         self._test_worker = _SpeechWorker(
-            TEST_PHRASE, api_key, time.monotonic(), dataclasses.replace(self._config)
+            READING_LANGUAGES[self._language_combo.currentData() if api_key else "pt"][1],
+            api_key, time.monotonic(), dataclasses.replace(self._config)
         )
         self._test_worker.notice.connect(self._voice_status.setText)
         self._test_worker.finished.connect(self._on_voice_test_finished)
@@ -1337,7 +1401,9 @@ class SettingsDialog(QDialog):
 
     def _delete_elevenlabs_key(self) -> None:
         if self._confirm_delete_key(ELEVENLABS_KEYRING_USERNAME, "the ElevenLabs API key"):
+            self._elevenlabs_key_stored = False
             self._elevenlabs_key_edit.clear()
+            self._update_reading_model()
             self._elevenlabs_key_edit.setPlaceholderText("Paste your ElevenLabs API key")
             self._delete_elevenlabs_key_btn.setEnabled(
                 self._can_delete_key(ELEVENLABS_KEYRING_USERNAME)

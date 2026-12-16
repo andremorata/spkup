@@ -62,7 +62,7 @@ def test_close_processes_timer_while_operation_is_still_held(monkeypatch, operat
         def cancel(self):
             pass
 
-    def connect():
+    def connect(language="pt"):
         if operation == "response":
             return Socket()
         hold()
