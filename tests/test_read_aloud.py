@@ -1,3 +1,4 @@
+import base64
 import io
 import json
 import subprocess
@@ -47,28 +48,42 @@ def say_calls(monkeypatch):
     return calls
 
 
-class _FakeResponse:
-    def __init__(self, chunks):
-        self._chunks = list(chunks)
+class _Socket:
+    def __init__(self):
+        self.messages = []
+        self.frames = []
+        self.closed = False
 
-    def read1(self, _size):
-        return self._chunks.pop(0) if self._chunks else b""
+    def send(self, payload):
+        self.messages.append(payload)
 
-    def close(self):
-        pass
+    def receive(self):
+        if not self.frames:
+            raise TimeoutError("secret-key")
+        frame = self.frames.pop(0)
+        if isinstance(frame, bytes):
+            return {"audio": base64.b64encode(frame).decode()}
+        return frame
 
-    def __enter__(self):
-        return self
+    def cancel(self):
+        self.closed = True
 
-    def __exit__(self, *exc):
-        return False
+
+@pytest.fixture
+def socket_stream(monkeypatch):
+    socket = _Socket()
+    monkeypatch.setattr(read_aloud, "_open_dialogue", lambda: socket)
+    monkeypatch.setattr("sounddevice.RawOutputStream", _FakeOutputStream)
+    _FakeOutputStream.writes = []
+    return socket
 
 
 class _FakeOutputStream:
     writes: list[bytes] = []
 
     def __init__(self, **kwargs):
-        assert kwargs == {"samplerate": 24000, "channels": 1, "dtype": "int16"}
+        _FakeOutputStream.rate = kwargs.pop("samplerate")
+        assert kwargs == {"channels": 1, "dtype": "int16"}
 
     def write(self, data):
         _FakeOutputStream.writes.append(bytes(data))
@@ -101,66 +116,88 @@ def test_missing_enhanced_voice_retries_with_default_voice(say_calls):
     assert [args for args, _ in say_calls] == [["say", "-v", "Luciana (Enhanced)"], ["say"]]
 
 
-def test_elevenlabs_failure_falls_back_to_system_voice_and_notifies(monkeypatch, say_calls):
-    def _fail(request, timeout):
-        raise urllib.error.URLError("offline")
+def test_dialogue_route(monkeypatch):
+    from unittest.mock import Mock
 
-    monkeypatch.setattr(read_aloud.urllib.request, "urlopen", _fail)
-    worker = _SpeechWorker("Olá", "secret-key", started_at=0.0)
+    transport = Mock()
+    monkeypatch.setitem(sys.modules, "spkup.dialogue_socket", transport)
+    read_aloud._open_dialogue()
+    transport.DialogueSocket.assert_called_once_with(
+        "wss://api.elevenlabs.io/v1/text-to-dialogue/stream-input"
+        "?model_id=eleven_v4_turbo&language_code=pt&output_format=pcm_24000",
+        10,
+    )
+
+
+@pytest.mark.parametrize(
+    "frames",
+    [[], [{"is_final": True}], [{"error": "secret-key"}], [{"audio": "!!!"}],
+     [b"x", {"is_final": True}]],
+)
+def test_elevenlabs_failure_falls_back_once(socket_stream, say_calls, frames, caplog):
+    socket_stream.frames = frames
+    worker = _SpeechWorker("O #306", "secret-key", started_at=0.0)
     notices = []
     worker.notice.connect(notices.append)
-
     worker.run()
+    assert len(say_calls) == 1 and say_calls[0][1].stdin_text == "O #306"
+    assert len(notices) == 1 and socket_stream.closed
+    assert "secret-key" not in notices[0] + caplog.text
+    assert "O #306" not in caplog.text
 
-    assert len(say_calls) == 1
-    assert len(notices) == 1 and "secret-key" not in notices[0]
 
-
-def test_elevenlabs_streams_whole_int16_frames_to_output(monkeypatch, say_calls):
-    seen = {}
-
-    def _urlopen(request, timeout):
-        seen["url"] = request.full_url
-        seen["key"] = request.get_header("Xi-api-key")
-        seen["body"] = json.loads(request.data)
-        return _FakeResponse([b"\x01\x02\x03", b"\x04\x05", b"\x06"])
-
-    monkeypatch.setattr(read_aloud.urllib.request, "urlopen", _urlopen)
-    monkeypatch.setattr("sounddevice.RawOutputStream", _FakeOutputStream)
-    _FakeOutputStream.writes = []
-
-    _SpeechWorker("Olá", "secret-key", started_at=0.0).run()
-
-    assert seen["url"].endswith(
-        "/text-to-speech/KHmfNHtEjHhLK9eER20w/stream?output_format=pcm_24000"
-    )
-    assert seen["key"] == "secret-key"
-    assert seen["body"] == {"text": "Olá", "model_id": "eleven_flash_v2_5", "language_code": "pt"}
+def test_elevenlabs_streams_whole_int16_frames_to_output(socket_stream, say_calls):
+    socket_stream.frames = [
+        b"\x01", b"\x02\x03", {"is_final_audio_for_turn": True},
+        b"\x04\x05", b"\x06", {"is_final": True},
+    ]
+    _SpeechWorker("O #306 entrou em 91e37aed.", "secret-key", 0).run()
+    voice = "KHmfNHtEjHhLK9eER20w"
+    assert socket_stream.messages == [
+        {"voices": [voice], "xi_api_key": "secret-key"},
+        {"inputs": [{"voice_id": voice, "text": "O número trezentos e seis entrou em 91e37aed.",
+                     "new_turn": False}]},
+        {"close_socket": True},
+    ]
+    assert socket_stream.closed and _FakeOutputStream.rate == 24000
     assert all(len(chunk) % 2 == 0 for chunk in _FakeOutputStream.writes)
     assert b"".join(_FakeOutputStream.writes) == b"\x01\x02\x03\x04\x05\x06"
     assert say_calls == []
 
 
-def test_elevenlabs_receives_text_rewritten_for_speech(monkeypatch, say_calls):
-    seen = {}
-
-    def _urlopen(request, timeout):
-        seen["body"] = json.loads(request.data)
-        return _FakeResponse([b"\x01\x02"])
-
-    monkeypatch.setattr(read_aloud.urllib.request, "urlopen", _urlopen)
-    monkeypatch.setattr("sounddevice.RawOutputStream", _FakeOutputStream)
-
-    _SpeechWorker("Veja a #261 de 11/12/2026.", "secret-key", started_at=0.0).run()
-
-    assert seen["body"]["text"] == "Veja a 261 de 11 de dezembro de 2026."
+def test_failure_after_first_write_never_restarts(socket_stream, say_calls):
+    socket_stream.frames = [b"ab", {"error": "interrupted"}]
+    _SpeechWorker("Olá", "secret-key", 0).run()
+    assert _FakeOutputStream.writes == [b"ab"]
+    assert socket_stream.closed and not say_calls
 
 
-def test_quit_during_shortcut_speech_with_blocked_http_body():
+def test_stop_during_large_message_aborts_output(monkeypatch, socket_stream, say_calls):
+    worker = _SpeechWorker("Olá", "secret-key", 0)
+    socket_stream.frames = [b"ab" * 10000]
+    events = []
+
+    def stop(self, data):
+        events.append(len(data))
+        worker.stop()
+
+    monkeypatch.setattr(_FakeOutputStream, "write", stop)
+    monkeypatch.setattr(_FakeOutputStream, "abort", lambda self: events.append("aborted"))
+    worker.run()
+    assert events == [4096, "aborted"]
+    assert socket_stream.closed and not say_calls
+
+
+def test_cancel_before_dispatch(socket_stream, say_calls):
+    worker = _SpeechWorker("Olá", "secret-key", 0)
+    worker.stop()
+    worker.run()
+    assert not socket_stream.messages and not say_calls
+
+
+def test_quit_during_shortcut_speech_with_blocked_socket():
     script = r"""
-import http.client
 import os
-import socket
 import threading
 from unittest.mock import Mock
 from PySide6.QtCore import QObject, QTimer
@@ -169,16 +206,14 @@ from spkup import read_aloud
 from spkup.app import App
 
 reading = threading.Event()
-class Response(http.client.HTTPResponse):
-    def read1(self, size):
-        reading.set()
-        return super().read1(size)
+released = threading.Event()
+def receive():
+    reading.set()
+    released.wait(5)
+    raise OSError()
 
-client, server = socket.socketpair()
-server.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\n")
-response = Response(client)
-response.begin()
-read_aloud.urllib.request.urlopen = lambda *a, **kw: response
+read_aloud._open_dialogue = lambda: Mock(receive=receive, cancel=released.set)
+read_aloud.urllib.request.urlopen = lambda *a, **kw: os._exit(86)
 read_aloud.get_first_secret = lambda *a: "test"
 read_aloud.selected_text_via_accessibility = lambda: "sample"
 read_aloud._SpeechWorker._speak_system = lambda self: os._exit(88)
@@ -399,22 +434,15 @@ def test_speed_out_of_range_is_clamped_for_say(say_calls):
     ]
 
 
-def test_elevenlabs_uses_configured_voice_and_speed(monkeypatch, say_calls):
-    seen = {}
-
-    def _urlopen(request, timeout):
-        seen["url"] = request.full_url
-        seen["body"] = json.loads(request.data)
-        return _FakeResponse([b"\x01\x02"])
-
-    monkeypatch.setattr(read_aloud.urllib.request, "urlopen", _urlopen)
-    monkeypatch.setattr("sounddevice.RawOutputStream", _FakeOutputStream)
+def test_elevenlabs_uses_configured_voice_and_speed(socket_stream, say_calls):
+    socket_stream.frames = [b"ab", {"is_final": True}]
     config = AppConfig(read_aloud_elevenlabs_voice_id="abc/123", read_aloud_speed=5.0)
-
-    _SpeechWorker("Olá", "secret-key", 0.0, config).run()
-
-    assert "/text-to-speech/abc%2F123/stream?" in seen["url"]
-    assert seen["body"]["voice_settings"] == {"speed": 1.2}
+    _SpeechWorker("Veja a #261 de 11/12/2026.", "secret-key", 0, config).run()
+    assert socket_stream.messages[0]["voices"] == ["abc/123"]
+    entry = socket_stream.messages[1]["inputs"][0]
+    assert entry["voice_id"] == "abc/123"
+    assert entry["text"] == "Veja a 261 de 11 de dezembro de 2026."
+    assert _FakeOutputStream.rate == 28800
     assert say_calls == []
 
 
@@ -453,6 +481,7 @@ def test_list_elevenlabs_voices_parses_account_voices(monkeypatch):
     seen = {}
 
     def _urlopen(request, timeout):
+        assert "Xi-api-key" not in request.headers
         seen["url"] = request.full_url
         seen["key"] = request.get_header("Xi-api-key")
         return io.BytesIO(

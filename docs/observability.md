@@ -54,7 +54,7 @@ No APM, no distributed tracing, no metrics dashboards.
 | LLM post-processing completed, latency, provider, model | INFO | `post_processing` |
 | LLM post-processing failed, provider, model, HTTP status or exception type; raw text used and a tray notification shows a short reason | WARNING | `post_processing` |
 | Read aloud started: seconds from shortcut to the first ElevenLabs audio (model, character count), or to the `say` launch | INFO | `read_aloud` |
-| Read aloud fell back to the system voice (HTTP status, timeout, offline) or the stream broke mid-way; selected text and the API key are never logged | WARNING | `read_aloud` |
+| Read aloud fell back to the system voice (WebSocket error or timeout, by exception type) or the stream broke mid-way; selected text and the API key are never logged | WARNING | `read_aloud` |
 | Mic error | ERROR | `recorder` |
 | Settings saved | INFO | `settings_dialog` |
 | Model download progress | DEBUG | `model_manager` |

@@ -6,6 +6,10 @@ and the source `__version__`.
 
 ## [Unreleased]
 
+### Changed
+- On macOS, Read Aloud and voice previews stream ElevenLabs v4 Turbo. Changing the playback speed also changes pitch.
+- Read Aloud now reads standalone numeric references such as `#306` as “número trezentos e seis” in Portuguese.
+
 ## [0.10.0] — 2026-12-14
 
 ### Changed

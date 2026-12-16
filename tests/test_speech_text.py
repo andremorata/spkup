@@ -28,11 +28,20 @@ MEASURED = [
 
 EDGES = [
     # "#" before a number reads like a person would; other "#" stay.
-    ("Fechei #261 hoje.", "Fechei a 261 hoje."),
-    ("#261 foi fechada.", "A 261 foi fechada."),
-    ("Ok. #261 foi fechada.", "Ok. A 261 foi fechada."),
+    ("O #306 entrou em 91e37aed.", "O número trezentos e seis entrou em 91e37aed."),
+    ("Fechei #261 hoje.", "Fechei número duzentos e sessenta e um hoje."),
+    ("#261 foi fechada.", "Número duzentos e sessenta e um foi fechada."),
+    ("Ok. #100.", "Ok. Número cem."),
+    ("#0012 e #19", "Número zero zero um dois e número dezenove"),
+    ("Issue #261 e na #261.", "Issue 261 e na 261."),
+    ("PR #007", "PR zero zero sete"),
     ("Veja o PR #261.", "Veja o PR 261."),
-    ("Veja (#261).", "Veja (a 261)."),
+    ("Veja (#261).", "Veja (número duzentos e sessenta e um)."),
+    ("cor #306, color: #123456; #abc e #12a", "cor #306, color: #123456; #abc e #12a"),
+    ("https://example.org/#306 e repo#306", "https://example.org/#306 e repo#306"),
+    ("[link](#306) e #306-fix", "[link](#306) e #306-fix"),
+    ("#1.5 e #12a", "#1 ponto 5 e #12a"),
+    ("#1000 e #101", "Número 1000 e número cento e um"),
     ("Use a tag #release e C# no #canal.", "Use a tag #release e C# no #canal."),
     ("Em C# 12 ficou melhor.", "Em C# 12 ficou melhor."),
     # Money, thousands, plurals.

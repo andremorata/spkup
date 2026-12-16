@@ -51,23 +51,20 @@ def test_close_processes_timer_while_operation_is_still_held(monkeypatch, operat
         release.wait(2)  # Safety net for the blocking implementation.
         ended.set()
 
-    class Response:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exc):
+    class Socket:
+        def send(self, payload):
             pass
 
-        def read1(self, size):
+        def receive(self):
             hold()
-            return b""
+            raise OSError("simulated interruption")
 
-        def close(self):
-            release.wait(2)  # A buffered HTTP read can own the close lock.
+        def cancel(self):
+            pass
 
-    def urlopen(*args, **kwargs):
+    def connect():
         if operation == "response":
-            return Response()
+            return Socket()
         hold()
         raise OSError("simulated network failure")
 
@@ -82,7 +79,8 @@ def test_close_processes_timer_while_operation_is_still_held(monkeypatch, operat
         QTimer.singleShot(0, progress.findChild(QPushButton).click)
         return modal_exec(progress)
 
-    monkeypatch.setattr("spkup.read_aloud.urllib.request.urlopen", urlopen)
+    monkeypatch.setattr("spkup.read_aloud._open_dialogue", connect)
+    monkeypatch.setattr("spkup.read_aloud.urllib.request.urlopen", lambda *a, **kw: connect())
     monkeypatch.setattr(settings._SpeechWorker, "_speak_system", lambda self: late.append("say"))
     monkeypatch.setattr(settings._ModelDownloadWorker, "run", download)
     # Model a native operation that defers termination until it returns.
