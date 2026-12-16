@@ -19,6 +19,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import math
 import re
 import subprocess
 import threading
@@ -26,6 +27,7 @@ import time
 import urllib.parse
 import urllib.request
 from contextlib import ExitStack, closing
+from typing import NamedTuple
 
 from PySide6.QtCore import QObject, QThread, QTimer, Signal
 
@@ -51,7 +53,14 @@ SPEED_MIN, SPEED_MAX = 0.7, 1.2
 # own default differs from 175 wpm shift a little. Upgrade by reading the voice's rate via AppKit.
 SAY_BASE_RATE_WPM = 175
 SYSTEM_VOICE_LOCALE = "pt_BR"
-TEST_PHRASE = "Olá! Esta é a voz que vai ler o texto selecionado."
+READING_LANGUAGES = {
+    "pt": ("Português", "Olá! Esta é a voz que vai ler o texto selecionado."),
+    "en": ("English", "Hello! This voice will read the selected text."),
+    "es": ("Español", "¡Hola! Esta voz leerá el texto seleccionado."),
+    "fr": ("Français", "Bonjour ! Voici la voix qui lira le texte sélectionné."),
+    "it": ("Italiano", "Ciao! Questa voce leggerà il testo selezionato."),
+    "de": ("Deutsch", "Hallo! Diese Stimme liest den ausgewählten Text vor."),
+}
 # `say -v ?` line: name (may hold spaces and parentheses), locale, "# sample".
 _SAY_VOICE_LINE = re.compile(r"^(.+?)\s+([a-z]{2,3}_[A-Za-z0-9]+)\s+#")
 
@@ -105,8 +114,19 @@ def selected_text_via_accessibility() -> str:
         return ""
 
 
-def _speed(config: AppConfig) -> float:
-    return min(max(float(config.read_aloud_speed), SPEED_MIN), SPEED_MAX)
+def reading_speed(config: AppConfig) -> float:
+    try:
+        speed = float(config.read_aloud_speed)
+    except (TypeError, ValueError):
+        return 1.0
+    return min(max(speed, SPEED_MIN), SPEED_MAX) if math.isfinite(speed) else 1.0
+
+
+def reading_stability(config: AppConfig) -> float | None:
+    value = config.read_aloud_stability
+    if type(value) in (float, int) and 0 <= value <= 1:
+        return float(value)
+    return None
 
 
 def list_system_voices(locale: str = SYSTEM_VOICE_LOCALE) -> list[str]:
@@ -126,19 +146,52 @@ def list_system_voices(locale: str = SYSTEM_VOICE_LOCALE) -> list[str]:
     return names
 
 
-def list_elevenlabs_voices(api_key: str) -> list[tuple[str, str]]:
-    """(voice_id, name) of every voice in the ElevenLabs account."""
+class AccountVoice(NamedTuple):
+    voice_id: str
+    name: str
+    language: str = ""
+    accent: str = ""
+
+    @property
+    def portuguese(self) -> bool:
+        code = self.language.lower().replace("_", "-").split("-")[0]
+        return code in ("pt", "portuguese", "português")
+
+    @property
+    def label(self) -> str:
+        language = self.language
+        if language in READING_LANGUAGES:
+            language = READING_LANGUAGES[language][0]
+        return " · ".join(filter(None, (self.name, language, self.accent)))
+
+
+def _account_voice(voice: dict) -> AccountVoice:
+    voice_id = voice["voice_id"]
+    name = voice.get("name") or voice_id
+    best = AccountVoice(voice_id, name)
+    # Prefer a Portuguese sample, keeping its accent paired with its language.
+    for meta in [voice.get("labels") or {}, *(voice.get("verified_languages") or [])]:
+        language = meta.get("locale") or meta.get("language") or ""
+        candidate = AccountVoice(voice_id, name, language, meta.get("accent") or "")
+        if candidate.portuguese:
+            return candidate
+        if not best.language and (language or not best.accent):
+            best = candidate
+    return best
+
+
+def list_elevenlabs_voices(api_key: str) -> list[AccountVoice]:
     request = urllib.request.Request(f"{ELEVENLABS_API}/voices")
     request.add_unredirected_header("xi-api-key", api_key)
     with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
         voices = json.load(response)["voices"]
-    return [(voice["voice_id"], voice["name"]) for voice in voices]
+    return [_account_voice(voice) for voice in voices]
 
 
 class VoiceListWorker(QThread):
     """Fetches the ElevenLabs voice list off the Qt main thread."""
 
-    loaded = Signal(list)  # [(voice_id, name)]
+    loaded = Signal(list)
     failed = Signal(str)
 
     def __init__(self, api_key: str) -> None:
@@ -227,12 +280,12 @@ def _restore_pasteboard(pasteboard, snapshot: list[dict]) -> None:
         pasteboard.writeObjects_(items)
 
 
-def _open_dialogue():
+def _open_dialogue(language: str):
     from spkup.dialogue_socket import DialogueSocket
 
     return DialogueSocket(
         "wss://api.elevenlabs.io/v1/text-to-dialogue/stream-input"
-        f"?model_id={ELEVENLABS_MODEL}&language_code=pt&output_format=pcm_{SAMPLE_RATE}",
+        f"?model_id={ELEVENLABS_MODEL}&language_code={language}&output_format=pcm_{SAMPLE_RATE}",
         REQUEST_TIMEOUT_SECONDS,
     )
 
@@ -299,13 +352,23 @@ class _SpeechWorker(QThread):
         import sounddevice as sd
 
         voice = self._config.read_aloud_elevenlabs_voice_id
-        text = normalize_pt_br(self._text)
-        speed = _speed(self._config)
+        language = self._config.read_aloud_language
+        if not isinstance(language, str) or language not in READING_LANGUAGES:
+            language = "pt"
+        text = normalize_pt_br(self._text) if language == "pt" else self._text
+        stability = reading_stability(self._config)
+        settings = {}
+        if stability is not None:
+            settings["stability"] = stability
+        speed = reading_speed(self._config)
         # Dialogue has no speed field. Keep server-side tempo to avoid shifting pitch.
         if speed == 1.0:
-            model, chunks = ELEVENLABS_MODEL, self._dialogue_audio(voice, text)
+            model = ELEVENLABS_MODEL
+            chunks = self._dialogue_audio(voice, text, language, settings)
         else:
-            model, chunks = FLASH_MODEL, self._flash_audio(voice, text, speed)
+            model = FLASH_MODEL
+            settings["speed"] = speed
+            chunks = self._flash_audio(voice, text, language, settings)
         with closing(chunks), ExitStack() as stack:
             out = None
             pending = b""
@@ -334,11 +397,11 @@ class _SpeechWorker(QThread):
             elif out is None or pending:
                 raise ValueError("empty or incomplete audio stream")
 
-    def _flash_audio(self, voice: str, text: str, speed: float):
+    def _flash_audio(self, voice: str, text: str, language: str, settings: dict):
         voice_id = urllib.parse.quote(voice, safe="")
         body = {
-            "text": text, "model_id": FLASH_MODEL, "language_code": "pt",
-            "voice_settings": {"speed": speed},
+            "text": text, "model_id": FLASH_MODEL, "language_code": language,
+            "voice_settings": settings,
         }
         request = urllib.request.Request(
             f"{ELEVENLABS_API}/text-to-speech/{voice_id}/stream?output_format=pcm_{SAMPLE_RATE}",
@@ -359,12 +422,15 @@ class _SpeechWorker(QThread):
             finally:
                 self._response = None
 
-    def _dialogue_audio(self, voice: str, text: str):
+    def _dialogue_audio(self, voice: str, text: str, language: str, settings: dict):
         entry = {"voice_id": voice, "text": text, "new_turn": False}
-        socket = self._socket = _open_dialogue()
+        registration = {"voices": [voice], "xi_api_key": self._api_key}
+        if settings:
+            registration["voice_settings"] = settings
+        socket = self._socket = _open_dialogue(language)
         try:
             for frame in (
-                {"voices": [voice], "xi_api_key": self._api_key},
+                registration,
                 {"inputs": [entry]},
                 {"close_socket": True},
             ):
@@ -385,7 +451,7 @@ class _SpeechWorker(QThread):
 
     def _speak_system(self) -> None:
         voice = self._config.read_aloud_system_voice
-        speed = _speed(self._config)
+        speed = reading_speed(self._config)
         rate_args = [] if speed == 1.0 else ["-r", str(round(SAY_BASE_RATE_WPM * speed))]
         for voice_args in (["-v", voice], []) if voice else ([],):
             process = subprocess.Popen(["say", *voice_args, *rate_args], stdin=subprocess.PIPE)

@@ -12,7 +12,7 @@ from spkup.app import App
 from spkup.config import AppConfig, load, save
 from spkup.keychain import get_first_secret
 from spkup.post_processing import KEYRING_SERVICE, KEYRING_USERNAME, get_openai_key, pack_openai_key
-from spkup.read_aloud import VoiceListWorker, _SpeechWorker, elevenlabs_key_accounts
+from spkup.read_aloud import AccountVoice, VoiceListWorker, _SpeechWorker, elevenlabs_key_accounts
 from spkup.settings_dialog import SettingsDialog, parse_replacements
 from spkup.transcription_history_window import TranscriptionHistoryWindow
 
@@ -803,10 +803,14 @@ def test_elevenlabs_voices_load_only_when_the_picker_opens(read_aloud_dialog) ->
     dialog._elevenlabs_voice_combo.hidePopup()
 
     assert _FakeVoiceListWorker.started == ["el-stored"]
-    dialog._voice_list_worker.loaded.emit([("v1", "Ana"), ("v2", "Bruno")])
+    dialog._voice_list_worker.loaded.emit([
+        AccountVoice("v1", "Ana"), AccountVoice("v2", "Bruno", "pt", "Brazilian"),
+    ])
     combo = dialog._elevenlabs_voice_combo
     # Fernanda stays selectable even when the account list lacks her.
-    assert [combo.itemText(i) for i in range(combo.count())] == ["Fernanda", "Ana", "Bruno"]
+    assert [combo.itemText(i) for i in range(combo.count())] == [
+        "Bruno · Português · Brazilian", "Fernanda", "Ana",
+    ]
     assert combo.currentText() == "Fernanda"
 
     combo.setCurrentIndex(combo.findData("v2"))
@@ -871,11 +875,55 @@ def test_system_voices_listed_on_open_and_choice_saved(read_aloud_dialog) -> Non
 def test_speed_options_stay_in_elevenlabs_range_and_keep_unknown_value(read_aloud_dialog) -> None:
     dialog, _, saved, _ = read_aloud_dialog(AppConfig(read_aloud_speed=0.95))
     combo = dialog._speed_combo
+    assert "macOS" in dialog._model_label.text()
+    dialog._elevenlabs_key_edit.setText("fake")
 
-    assert [combo.itemData(i) for i in range(combo.count())] == [0.7, 0.8, 0.9, 1.0, 1.1, 1.2]
-    assert combo.currentData() == 1.0
+    assert [combo.itemData(i) for i in range(combo.count())] == [0.7, 0.8, 0.9, 1.0, 1.1, 1.2, 0.95]
+    assert combo.currentData() == 0.95 and "Flash" in dialog._model_label.text()
     dialog._on_save()
     assert saved[0].read_aloud_speed == 0.95
+
+
+def test_reading_language_and_stability_preview_save_reopen(read_aloud_dialog):
+    dialog, _, saved, _ = read_aloud_dialog()
+    dialog._elevenlabs_key_edit.setText("fake")
+    assert "v4 Turbo" in dialog._model_label.text()
+    assert dialog._stability_combo.currentData() is None
+    dialog._language_combo.setCurrentIndex(dialog._language_combo.findData("es"))
+    dialog._stability_combo.setCurrentIndex(dialog._stability_combo.findData(0.0))
+    dialog._test_voice_btn.click()
+    worker = _FakeSpeechWorker.created[-1]
+    text, key, _, config = worker.args
+    assert text.startswith("¡Hola!") and key == "fake"
+    assert config.read_aloud_language == "es" and config.read_aloud_stability == 0.0
+    worker.running = False
+    worker.finished.emit()
+    dialog._on_save()
+    reopened, _, _, _ = read_aloud_dialog(saved[0])
+    assert reopened._language_combo.currentData() == "es"
+    assert reopened._stability_combo.currentData() == 0.0
+    reopened._system_voice_only.setChecked(True)
+    assert not reopened._language_combo.isEnabled() and not reopened._stability_combo.isEnabled()
+    assert "macOS" in reopened._model_label.text()
+
+
+def test_missing_saved_voice_and_custom_values_are_preserved(read_aloud_dialog):
+    config = AppConfig(
+        read_aloud_elevenlabs_voice_id="saved",
+        read_aloud_elevenlabs_voice_name="Saved voice",
+        read_aloud_stability=0.37,
+        read_aloud_speed=2.0,
+    )
+    dialog, _, saved, _ = read_aloud_dialog(config)
+    dialog._on_elevenlabs_voices_loaded([AccountVoice("v1", "Ana", "pt-BR")])
+    assert dialog._elevenlabs_voice_combo.currentText() == "Saved voice"
+    assert dialog._elevenlabs_voice_combo.count() == 3
+    assert dialog._stability_combo.currentData() == 0.37
+    assert dialog._speed_combo.currentData() == 1.2
+    dialog._on_save()
+    assert saved[0].read_aloud_elevenlabs_voice_id == "saved"
+    assert saved[0].read_aloud_stability == 0.37
+    assert saved[0].read_aloud_speed == 2.0
 
 
 def test_test_button_reads_with_unsaved_choices_and_toggles_stop(read_aloud_dialog) -> None:

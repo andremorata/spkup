@@ -72,7 +72,7 @@ class _Socket:
 @pytest.fixture
 def socket_stream(monkeypatch):
     socket = _Socket()
-    monkeypatch.setattr(read_aloud, "_open_dialogue", lambda: socket)
+    monkeypatch.setattr(read_aloud, "_open_dialogue", lambda language: socket)
     monkeypatch.setattr("sounddevice.RawOutputStream", _FakeOutputStream)
     _FakeOutputStream.writes = []
     return socket
@@ -116,15 +116,16 @@ def test_missing_enhanced_voice_retries_with_default_voice(say_calls):
     assert [args for args, _ in say_calls] == [["say", "-v", "Luciana (Enhanced)"], ["say"]]
 
 
-def test_dialogue_route(monkeypatch):
+@pytest.mark.parametrize("language", ["pt", "en"])
+def test_dialogue_route(monkeypatch, language):
     from unittest.mock import Mock
 
     transport = Mock()
     monkeypatch.setitem(sys.modules, "spkup.dialogue_socket", transport)
-    read_aloud._open_dialogue()
+    read_aloud._open_dialogue(language)
     transport.DialogueSocket.assert_called_once_with(
         "wss://api.elevenlabs.io/v1/text-to-dialogue/stream-input"
-        "?model_id=eleven_v4_turbo&language_code=pt&output_format=pcm_24000",
+        f"?model_id=eleven_v4_turbo&language_code={language}&output_format=pcm_24000",
         10,
     )
 
@@ -215,7 +216,7 @@ def receive():
     released.wait(5)
     raise OSError()
 
-read_aloud._open_dialogue = lambda: Mock(receive=receive, cancel=released.set)
+read_aloud._open_dialogue = lambda language: Mock(receive=receive, cancel=released.set)
 class Response(io.BytesIO):
     def read1(self, size):
         return receive()
@@ -536,6 +537,43 @@ def test_list_system_voices_returns_empty_when_say_is_missing(monkeypatch):
     assert read_aloud.list_system_voices() == []
 
 
+@pytest.mark.parametrize("stability", [0.0, 0.5, 1.0, -1, 1.1, True, "bad"])
+def test_dialogue_language_and_registration(monkeypatch, socket_stream, say_calls, stability):
+    from unittest.mock import Mock
+
+    connect = Mock(return_value=socket_stream)
+    monkeypatch.setattr(read_aloud, "_open_dialogue", connect)
+    socket_stream.frames = [b"ab", {"is_final": True}]
+    config = AppConfig(read_aloud_language="en", read_aloud_stability=stability)
+    _SpeechWorker("See #306 at 11:30.", "fake", 0, config).run()
+    connect.assert_called_once_with("en")
+    registration, inputs, close = socket_stream.messages
+    if type(stability) is float and 0 <= stability <= 1:
+        assert registration["voice_settings"] == {"stability": stability}
+    else:
+        assert "voice_settings" not in registration
+    assert inputs["inputs"][0]["text"] == "See #306 at 11:30."
+    assert "voice_settings" not in inputs and close == {"close_socket": True}
+    assert not say_calls
+
+
+@pytest.mark.parametrize("language", ["fr", "de", "it", "es", "pt&seed=123"])
+def test_flash_language_and_stability(monkeypatch, socket_stream, say_calls, language):
+    from unittest.mock import Mock
+
+    http = Mock(return_value=io.BytesIO(b"ab"))
+    monkeypatch.setattr(read_aloud._opener, "open", http)
+    config = AppConfig(read_aloud_language=language, read_aloud_stability=0.0, read_aloud_speed=1.2)
+    _SpeechWorker("O #306", "fake", 0, config).run()
+    payload = json.loads(http.call_args.args[0].data)
+    assert payload["voice_settings"] == {"speed": 1.2, "stability": 0.0}
+    if "&" in language:
+        assert payload["language_code"] == "pt" and payload["text"] == "O número trezentos e seis"
+    else:
+        assert payload["language_code"] == language and payload["text"] == "O #306"
+    assert not socket_stream.messages and not say_calls
+
+
 def test_list_elevenlabs_voices_parses_account_voices(monkeypatch):
     seen = {}
 
@@ -544,13 +582,20 @@ def test_list_elevenlabs_voices_parses_account_voices(monkeypatch):
         seen["url"] = request.full_url
         seen["key"] = request.get_header("Xi-api-key")
         return io.BytesIO(
-            json.dumps({"voices": [{"voice_id": "v1", "name": "Ana", "category": "premade"}]})
+            json.dumps({"voices": [
+                {"voice_id": "v1", "name": "Ana", "category": "premade"},
+                {"voice_id": "v2", "name": "Alex", "labels": {"language": "en", "accent": "US"},
+                 "verified_languages": [{"locale": "pt-BR", "accent": "Brazilian"}]},
+                {"voice_id": "v3", "labels": {"accent": "British"}, "verified_languages": None},
+            ]})
             .encode()
         )
 
     monkeypatch.setattr(read_aloud.urllib.request, "urlopen", _urlopen)
 
-    assert read_aloud.list_elevenlabs_voices("k") == [("v1", "Ana")]
+    assert read_aloud.list_elevenlabs_voices("k") == [
+        ("v1", "Ana", "", ""), ("v2", "Alex", "pt-BR", "Brazilian"), ("v3", "v3", "", "British"),
+    ]
     assert seen == {"url": "https://api.elevenlabs.io/v1/voices", "key": "k"}
 
 

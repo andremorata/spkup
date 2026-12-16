@@ -30,6 +30,8 @@ def test_round_trip(tmp_path, monkeypatch):
         max_recording_seconds=30,
         mute_playback_while_recording=True,
         check_updates_on_startup=False,
+        read_aloud_language="fr",
+        read_aloud_stability=0.0,
     )
     save(cfg)
     loaded = load()
@@ -233,6 +235,8 @@ def test_load_old_config_without_read_aloud_voice_fields(tmp_path, monkeypatch) 
     assert loaded.read_aloud_system_voice == "Luciana (Enhanced)"
     assert loaded.read_aloud_use_system_voice is False
     assert loaded.read_aloud_speed == 1.0
+    assert loaded.read_aloud_language == "pt"
+    assert loaded.read_aloud_stability is None
 
 
 def test_migrates_saved_azure_base_url_without_keychain_access(tmp_path, monkeypatch):
